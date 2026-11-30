@@ -45,6 +45,10 @@ Output:
              cover the workspaces this login can see. A workspace whose
              settings can't be read gets an error on its segments entry,
              with used and allowed null, and the rest still reports.
+             stored_profiles is the people and objects stored across the
+             account against its storage limit, with zone ok, soft (past
+             the limit, new ones still stored) or hard (new ones refused).
+             It's left out when the account has no storage limit.
   warnings   FUNDS_LOW, GRANT_LOW, LIMIT_NEAR or LIMIT_REACHED, each with a
              message to pass on
 
@@ -78,7 +82,27 @@ type walletUsage struct {
 	End     string                 `json:"end"`
 	Balance walletBalance          `json:"balance"`
 	Meters  map[string]walletMeter `json:"meters"`
+	Storage *walletStorage         `json:"storage"`
 }
+
+// walletStorage is absent for an account without storage limits.
+type walletStorage struct {
+	Stored int    `json:"stored"`
+	Limit  *int   `json:"limit"`
+	Zone   string `json:"zone"`
+}
+
+const storedProfilesLimit = "stored_profiles"
+
+// Storage zones, as the wallet reports them.
+const (
+	storageZoneSoft = "soft"
+	storageZoneHard = "hard"
+)
+
+// storageNearShare is the share of the storage limit at which status starts
+// to warn, so there's time to add storage before creates are refused.
+const storageNearShare = 0.85
 
 type walletBalance struct {
 	Used      float64 `json:"used"`
@@ -131,6 +155,7 @@ type limitStatus struct {
 	Workspace   string `json:"workspace,omitempty"`
 	Used        *int   `json:"used"`
 	Allowed     *int   `json:"allowed"`
+	Zone        string `json:"zone,omitempty"`
 	Error       string `json:"error,omitempty"`
 	// limitMessage is the server's own wording for reaching this limit.
 	limitMessage string
@@ -245,6 +270,9 @@ func runBillingStatus(cmd *cobra.Command, args []string) error {
 		Used:    intPtr(len(current.Environments)),
 		Allowed: positiveLimit(account.GatedFeatures["workspaces"].Limit),
 	}}
+	if s := usage.Storage; s != nil {
+		limits = append(limits, limitStatus{Limit: storedProfilesLimit, Used: intPtr(s.Stored), Allowed: s.Limit, Zone: s.Zone})
+	}
 	for _, env := range current.Environments {
 		envID := env.ID.String()
 		if err := validate.ValidateResourceID(envID); err != nil {
@@ -466,6 +494,12 @@ func grantWarning(meter string, usedUp bool, runsOut, lastDay time.Time) billing
 func limitWarnings(limits []limitStatus) []billingWarning {
 	var warnings []billingWarning
 	for _, l := range limits {
+		if l.Limit == storedProfilesLimit {
+			if w := storageWarning(l); w != nil {
+				warnings = append(warnings, *w)
+			}
+			continue
+		}
 		if l.Allowed == nil || l.Used == nil {
 			continue
 		}
@@ -494,6 +528,31 @@ func limitWarnings(limits []limitStatus) []billingWarning {
 		warnings = append(warnings, billingWarning{Code: code, Message: msg, Limit: l.Limit, WorkspaceID: l.WorkspaceID})
 	}
 	return warnings
+}
+
+// storageWarning follows the wallet's zone rather than comparing used with
+// allowed: past the limit, new people and objects are still stored until the
+// zone is hard. It never states the count at which creates are refused.
+func storageWarning(l limitStatus) *billingWarning {
+	stored := *l.Used
+	var code, msg string
+	switch {
+	case l.Zone == storageZoneHard:
+		code = "LIMIT_REACHED"
+		msg = fmt.Sprintf("This account is out of storage: it stores %d people and objects, and new ones are refused. Add storage with the Stored Profiles & Objects add-on, or delete people or objects to make room.", stored)
+	case l.Zone == storageZoneSoft && l.Allowed != nil:
+		code = "LIMIT_NEAR"
+		msg = fmt.Sprintf("This account stores %d people and objects, past its limit of %d. New ones are still stored for now. Add storage with the Stored Profiles & Objects add-on before they're refused.", stored, *l.Allowed)
+	case l.Zone == storageZoneSoft:
+		code = "LIMIT_NEAR"
+		msg = fmt.Sprintf("This account stores %d people and objects, past its storage limit. New ones are still stored for now. Add storage with the Stored Profiles & Objects add-on before they're refused.", stored)
+	case l.Allowed != nil && float64(stored) >= storageNearShare*float64(*l.Allowed):
+		code = "LIMIT_NEAR"
+		msg = fmt.Sprintf("This account stores %d of its %d people and objects. Add storage with the Stored Profiles & Objects add-on before new ones are refused.", stored, *l.Allowed)
+	default:
+		return nil
+	}
+	return &billingWarning{Code: code, Message: msg, Limit: storedProfilesLimit}
 }
 
 // workspaceSettingsError says why a workspace's settings couldn't be read.

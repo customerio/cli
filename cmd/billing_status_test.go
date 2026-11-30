@@ -199,6 +199,19 @@ func TestLimitWarnings(t *testing.T) {
 		{"segments one below", limitStatus{Limit: "data_driven_segments", Workspace: "Prod", Used: limit(9), Allowed: limit(10), limitMessage: "Upgrade for more."}, "LIMIT_NEAR", `Workspace "Prod" uses 9 of its 10 data-driven segments.`},
 		{"segments reached", limitStatus{Limit: "data_driven_segments", Workspace: "Prod", Used: limit(10), Allowed: limit(10), limitMessage: "Upgrade for more."}, "LIMIT_REACHED", "Upgrade for more."},
 		{"no limit", limitStatus{Limit: "data_driven_segments", Workspace: "Prod", Used: limit(400)}, "", ""},
+		{"storage refused", limitStatus{Limit: "stored_profiles", Used: limit(250), Allowed: limit(250), Zone: "hard"}, "LIMIT_REACHED",
+			"This account is out of storage: it stores 250 people and objects, and new ones are refused. Add storage with the Stored Profiles & Objects add-on, or delete people or objects to make room."},
+		{"storage past the limit", limitStatus{Limit: "stored_profiles", Used: limit(5200), Allowed: limit(5000), Zone: "soft"}, "LIMIT_NEAR",
+			"This account stores 5200 people and objects, past its limit of 5000. New ones are still stored for now. Add storage with the Stored Profiles & Objects add-on before they're refused."},
+		// Reaching the limit itself is not the same as being refused.
+		{"storage at the limit", limitStatus{Limit: "stored_profiles", Used: limit(5000), Allowed: limit(5000), Zone: "ok"}, "LIMIT_NEAR",
+			"This account stores 5000 of its 5000 people and objects. Add storage with the Stored Profiles & Objects add-on before new ones are refused."},
+		{"storage at 85%", limitStatus{Limit: "stored_profiles", Used: limit(213), Allowed: limit(250), Zone: "ok"}, "LIMIT_NEAR",
+			"This account stores 213 of its 250 people and objects. Add storage with the Stored Profiles & Objects add-on before new ones are refused."},
+		{"storage under 85%", limitStatus{Limit: "stored_profiles", Used: limit(212), Allowed: limit(250), Zone: "ok"}, "", ""},
+		{"storage past an unknown limit", limitStatus{Limit: "stored_profiles", Used: limit(300), Zone: "soft"}, "LIMIT_NEAR",
+			"This account stores 300 people and objects, past its storage limit. New ones are still stored for now. Add storage with the Stored Profiles & Objects add-on before they're refused."},
+		{"storage with no limit", limitStatus{Limit: "stored_profiles", Used: limit(300), Zone: "ok"}, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,6 +320,42 @@ func TestBillingStatus_ReportsFundsMetersAndLimits(t *testing.T) {
 	}
 	if w := status.Warnings[2]; w.WorkspaceID != "101" || w.Message != "You've reached your plan's data-driven segment limit." {
 		t.Errorf("expected the server's segment limit message, got %+v", w)
+	}
+}
+
+func TestBillingStatus_ReportsStoredProfiles(t *testing.T) {
+	setupAddFunds(t)
+	server := newStatusServer(t, flexStatusAccount)
+	usage := server.responses["/v1/accounts/1/billing/wallet/usage"]
+	server.responses["/v1/accounts/1/billing/wallet/usage"] = strings.TrimSuffix(strings.TrimSpace(usage), "}") +
+		`,"storage":{"stored":250,"limit":250,"zone":"hard","environments":[{"environment_id":101,"name":"Production","people":238,"objects":12}]}}`
+
+	stdout, stderr, err := executeCommand("billing", "status", "--api-url", server.URL)
+	if err != nil {
+		t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
+	}
+	var status billingStatus
+	if err := json.Unmarshal([]byte(stdout), &status); err != nil {
+		t.Fatalf("invalid JSON output: %v\nstdout: %s", err, stdout)
+	}
+
+	var stored *limitStatus
+	for i, l := range status.Limits {
+		if l.Limit == "stored_profiles" {
+			stored = &status.Limits[i]
+		}
+	}
+	if stored == nil || stored.Used == nil || *stored.Used != 250 || stored.Allowed == nil || *stored.Allowed != 250 || stored.Zone != "hard" || stored.WorkspaceID != "" {
+		t.Fatalf("expected an account-wide stored_profiles row of 250 of 250 in the hard zone, got %+v", stored)
+	}
+	var reached *billingWarning
+	for i, w := range status.Warnings {
+		if w.Limit == "stored_profiles" {
+			reached = &status.Warnings[i]
+		}
+	}
+	if reached == nil || reached.Code != "LIMIT_REACHED" {
+		t.Errorf("expected LIMIT_REACHED for stored profiles, got %+v", status.Warnings)
 	}
 }
 
