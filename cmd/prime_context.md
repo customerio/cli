@@ -66,7 +66,13 @@ Set `CIO_CONFIG` to a separate config file to keep another account's profiles
 apart. Empty or unset uses the default file; relative paths use the current
 directory. Normal `CIO_TOKEN` commands do not write the credential config file,
 even if that token is already stored. Explicit login, signup verification,
-logout, and profile commands can still write it. Other caches stay in `~/.cio`.
+logout, and profile commands can still write it. Caches go in the CLI home
+(`$CIO_HOME`, or `~/.cio`) when it can be written.
+
+If the home directory is read-only, the CLI keeps its caches in the user cache
+folder or the temp directory instead, so commands work as usual. It can't
+save credentials there, so `cio auth login` and `cio auth signup verify` need
+`CIO_HOME` set to a writable directory (or `CIO_CONFIG` to a writable file).
 
 ## The `api` Command
 
@@ -242,9 +248,13 @@ spec omits, where you already know the path; otherwise run `cio schema
 
 ### Sends that cost money
 
-Before you send or schedule a newsletter, start or schedule a campaign, trigger a broadcast, or activate a transactional message, check what it costs: `cio api /v1/environments/{environment_id}/send_cost --params '{"environment_id":"<env>","type":"newsletter","id":"<id>"}'`. `type` is `newsletter`, `campaign`, `api_triggered_broadcast` or `transactional`; for a campaign start, pass `backfill` in the same `--params`, with the same value the start sends. When the response has `is_flex: true` and `metered: true`, tell the user the cost and ask before you send; otherwise go ahead. When `audience_known` is false, the cost covers only one person, so say that the full send will cost more. Include the wallet balance when `balance_visible` is true. When it's false, the balance is hidden from you or couldn't be read, so `balance_cents` and `shortfall_cents` read 0 whatever the wallet holds: don't quote them, and if `wallet_covers` is false, say the wallet can't cover the send. The balance and `wallet_covers` change only what you tell the user, never whether you ask.
+Before you send or schedule a newsletter, start or schedule a campaign, trigger a broadcast, or activate a transactional message, check what it costs: `cio api /v1/environments/{environment_id}/send_cost --params '{"environment_id":"<env>","type":"newsletter","id":"<id>"}'`. `type` is `newsletter`, `campaign`, `api_triggered_broadcast` or `transactional`; for a campaign start, pass `backfill` in the same `--params`, with the same value the start sends. When the response has `is_flex: true` and `metered: true`, tell the user the cost and ask before you send; otherwise go ahead. When `audience_known` is false, the cost covers only one person, so say that the full send will cost more. Include the wallet balance when `balance_visible` is true. When it's false, the balance is hidden from you or couldn't be read, so `balance_cents` and `shortfall_cents` read 0 whatever the wallet holds: don't quote them, and if `wallet_covers` is false, say the wallet can't cover the send. The balance and `wallet_covers` change only what you tell the user, never whether you ask. The server holds each `cio` send that costs Flex funds until the user approves it: the command sends nothing and exits with a `COST_CONFIRMATION_REQUIRED` error that gives the cost and a quote. If the user already approved the cost `send_cost` gave you and the error shows the same cost, run the same command again with `--accept-quote <quote>`, and don't ask them again. Otherwise tell the user the cost from the error and ask first. A quote approves that one send, once, within an hour. A send that goes through prints its cost in a `SEND_COST` warning.
 
-A 402 with code `insufficient_funds` means the wallet can't pay: tell the user the cost, the shortfall when the response has it, and the `add_funds_url`, and don't look for another way to send.
+When `send_cost` has a non-empty `email_redirected_to`, the workspace delivers every email to that one address instead of its recipients. Tell the user that each email in the send goes to that address, isn't charged, and on Flex counts against a limit of 25 such sends a day. Emails past that limit fail instead of sending, so when the send needs more than 25 emails, say that only the first 25 of the day go out. Don't tell them the email reached its recipients. They can turn this off in the workspace's settings.
+
+When `wallet_covers` is false, or a 402 with code `insufficient_funds` says the wallet can't pay, tell the user the cost, the shortfall (from a 402, or from `send_cost` when `balance_visible` is true), and the `add_funds_url`. If auto-reload isn't already on (`cio billing status` shows it as `funds.auto_reload`), suggest turning it on in Billing; if it is on, suggest checking its payment method and monthly cap there. When the response has `held_sends`, also tell them how many sends `held_sends.count` says are already held for lack of funds, even when it's 0, and say "at least" when `capped` is true. Ask before you send, as above. If they still want to send before adding funds, tell them the send may be refused or held until funds arrive, and don't look for another way to send. Never offer to buy funds yourself: the user adds them on the page at `add_funds_url`, or through the link `cio billing add-funds` prints.
+
+When the user asks you to add funds or top up the wallet, run `cio billing add-funds` and give them the `url` it prints. The page it opens is where they choose the amount and pay. When the output has `expires_in`, the link stops working after that many seconds, so give it to them as soon as you run the command, and run it again if they need a fresh link. Pass on the command's `message` as written. Don't make the purchase yourself, and once they say they've paid, run `cio billing status` to confirm the new balance.
 
 ## Retry Behavior
 

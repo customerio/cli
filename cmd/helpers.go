@@ -156,6 +156,9 @@ func handleAPIError(err error) error {
 		output.PrintError(output.CodeGeneralError, err.Error(), nil)
 		return err
 	}
+	if apiErr.StatusCode == http.StatusPreconditionRequired && printCostConfirmation(apiErr) {
+		return err
+	}
 	switch apiErr.StatusCode {
 	case http.StatusUnauthorized:
 		output.PrintError(output.CodeAuthError, "Not authenticated. Run 'cio auth login' first.", map[string]any{

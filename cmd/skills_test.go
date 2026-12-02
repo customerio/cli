@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -132,8 +134,10 @@ func execSkillsCommand(t *testing.T, srv *httptest.Server, args ...string) (stri
 	// Reset --token explicitly: rootCmd is shared package state, so a value
 	// set by an earlier test would otherwise leak into plan resolution.
 	fullArgs := append([]string{"skills", "--api-url", srv.URL, "--token", ""}, args...)
-	// Set env to use test cache dir.
-	t.Setenv("CIO_SKILLS_CACHE_DIR", dir)
+	// Give each run a cold skills cache of its own, and keep the config file
+	// in HOME, where tests seed credentials.
+	t.Setenv("CIO_CONFIG", filepath.Join(os.Getenv("HOME"), ".cio", "config.json"))
+	t.Setenv("CIO_HOME", dir)
 	cmd.SetArgs(fullArgs)
 	err := cmd.Execute()
 	return buf.String(), err

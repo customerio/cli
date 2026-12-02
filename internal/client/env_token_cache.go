@@ -25,11 +25,14 @@ func (c *Client) lockEnvTokenCache(ctx context.Context) (string, func()) {
 	if c.serviceAccountToken == "" || c.serviceAccountToken != os.Getenv("CIO_TOKEN") {
 		return "", noop
 	}
-	home, err := os.UserHomeDir()
+	// The cache holds a credential, so it stays in the CLI home and is skipped
+	// when the home can't be written, rather than using ciohome.CacheDir's
+	// temp-folder fallback.
+	home, err := configDirPath()
 	if err != nil {
 		return "", noop
 	}
-	dir := filepath.Join(home, configDirName, "cache", "tokens")
+	dir := filepath.Join(home, "cache", "tokens")
 	if err := os.MkdirAll(dir, configDirMode); err != nil {
 		return "", noop
 	}

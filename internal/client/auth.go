@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/customerio/cli/internal/ciohome"
 	"github.com/customerio/cli/internal/filelock"
 )
 
 const (
-	configDirName  = ".cio"
 	configFileName = "config.json"
 	configFileMode = 0600
 	configDirMode  = 0700
@@ -334,6 +334,22 @@ func WriteCredentials(creds *Credentials) error {
 	return writeConfigLocked(cfg)
 }
 
+// CheckConfigWritable reports whether credentials can be saved to the
+// selected config file's folder. Signup checks it before creating an account,
+// so a read-only home can't leave the user with an account and no saved
+// login. It creates nothing: auth status and prime call it too.
+func CheckConfigWritable() error {
+	path, err := configFilePath()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := ciohome.CanWrite(dir); err != nil {
+		return fmt.Errorf("can't save credentials in %s: %w (set CIO_HOME to a writable folder, or CIO_CONFIG to a writable file path)", dir, err)
+	}
+	return nil
+}
+
 // DeleteCredentials removes the active profile. If it was current_profile, that
 // is repointed to another profile; when the last profile is removed the config
 // file is deleted entirely.
@@ -386,17 +402,9 @@ func lockConfigDir() (unlock func(), err error) {
 	return unlock, nil
 }
 
-// ConfigDir returns the path to ~/.cio/.
-func ConfigDir() (string, error) {
-	return configDirPath()
-}
-
+// configDirPath returns the CLI's home directory: $CIO_HOME, or ~/.cio.
 func configDirPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("get home dir: %w", err)
-	}
-	return filepath.Join(home, configDirName), nil
+	return ciohome.Dir()
 }
 
 func configFilePath() (string, error) {

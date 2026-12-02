@@ -77,6 +77,137 @@ func TestForecastWallet_FundsThatLastThePeriodDontWarn(t *testing.T) {
 	}
 }
 
+func TestForecastWallet_ALowBalanceWarnsEvenWhenFundsLastThePeriod(t *testing.T) {
+	yes, no := true, false
+	ten, five := 10.0, 5.0
+	cases := map[string]struct {
+		balance walletBalance
+		want    string
+	}{
+		"auto-reload on": {
+			balance: walletBalance{Remaining: 8, Low: &yes, LowThreshold: &ten, AutoTopUp: &yes},
+			want:    "The balance is at or below the $10.00 low-balance threshold. Auto-reload is on but hasn't refilled the wallet yet. Check the payment method and the auto-reload monthly cap in Billing, or run 'cio billing add-funds' to add funds.",
+		},
+		"auto-reload off": {
+			balance: walletBalance{Remaining: 3, Low: &yes, LowThreshold: &five, AutoTopUp: &no},
+			want:    "The balance is at or below the $5.00 low-balance threshold. Run 'cio billing add-funds' to add funds, and turn on auto-reload in Billing so the wallet refills before it runs out.",
+		},
+		"no billing access": {
+			balance: walletBalance{Remaining: 3, Low: &yes},
+			want:    "The balance is low. Run 'cio billing add-funds' to add funds.",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			usage := octoberUsage(0, 0, nil)
+			usage.Balance = tc.balance
+			_, funds, _, warnings, err := forecastWallet(statusNow, usage, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if funds.Low == nil || !*funds.Low {
+				t.Errorf("expected funds.low true, got %v", funds.Low)
+			}
+			if len(warnings) != 1 || warnings[0].Code != "BALANCE_LOW" || warnings[0].Message != tc.want {
+				t.Errorf("expected one BALANCE_LOW warning %q, got %+v", tc.want, warnings)
+			}
+		})
+	}
+}
+
+func TestForecastWallet_TheNoFundsWarningNamesAutoReload(t *testing.T) {
+	yes, no := true, false
+	cases := map[string]struct {
+		autoReload *bool
+		suffix     string
+	}{
+		"on":         {autoReload: &yes, suffix: " Auto-reload is on but hasn't refilled the wallet, so check the payment method and the auto-reload monthly cap in Billing."},
+		"off":        {autoReload: &no, suffix: " Turn on auto-reload in Billing so the wallet refills before it runs out."},
+		"not stated": {suffix: "Run 'cio billing add-funds' to add funds."},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			usage := octoberUsage(12, 0, nil)
+			usage.Balance.Low, usage.Balance.AutoTopUp = &yes, tc.autoReload
+			_, _, _, warnings, err := forecastWallet(statusNow, usage, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(warnings) != 1 || !strings.HasPrefix(warnings[0].Message, "No funds left.") || !strings.HasSuffix(warnings[0].Message, tc.suffix) {
+				t.Errorf("expected one no-funds warning ending %q, got %+v", tc.suffix, warnings)
+			}
+		})
+	}
+}
+
+func TestForecastWallet_ARunOutForecastWithAutoReloadOnDoesntBlameThePaymentMethod(t *testing.T) {
+	yes, no, ten := true, false, 10.0
+	usage := octoberUsage(38.40, 51.20, nil)
+	usage.Balance.Low, usage.Balance.LowThreshold, usage.Balance.AutoTopUp = &no, &ten, &yes
+	_, _, _, warnings, err := forecastWallet(statusNow, usage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(warningCodes(warnings), []string{"FUNDS_LOW"}) {
+		t.Fatalf("expected only the run-out FUNDS_LOW, got %+v", warnings)
+	}
+	msg := warnings[0].Message
+	if !strings.Contains(msg, "around Oct 15") || !strings.HasSuffix(msg, " Auto-reload is on, so it refills the wallet when the balance falls to its threshold.") {
+		t.Errorf("expected the run-out forecast with the auto-reload note, got %q", msg)
+	}
+	if strings.Contains(msg, "payment method") {
+		t.Errorf("a balance that isn't low shouldn't point at the payment method, got %q", msg)
+	}
+}
+
+func TestForecastWallet_ALowBalanceThatAlsoRunsOutRaisesBoth(t *testing.T) {
+	yes, no, five := true, false, 5.0
+	usage := octoberUsage(38.40, 3, nil)
+	usage.Balance.Low, usage.Balance.LowThreshold, usage.Balance.AutoTopUp = &yes, &five, &no
+	_, _, _, warnings, err := forecastWallet(statusNow, usage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(warningCodes(warnings), []string{"FUNDS_LOW", "BALANCE_LOW"}) {
+		t.Fatalf("expected FUNDS_LOW then BALANCE_LOW, got %+v", warnings)
+	}
+}
+
+func TestForecastWallet_ALowBalanceRunningOutWithAutoReloadOnDoesntSayItWillRefill(t *testing.T) {
+	yes, ten := true, 10.0
+	usage := octoberUsage(38.40, 3, nil)
+	usage.Balance.Low, usage.Balance.LowThreshold, usage.Balance.AutoTopUp = &yes, &ten, &yes
+	_, _, _, warnings, err := forecastWallet(statusNow, usage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(warningCodes(warnings), []string{"FUNDS_LOW", "BALANCE_LOW"}) {
+		t.Fatalf("expected FUNDS_LOW then BALANCE_LOW, got %+v", warnings)
+	}
+	if strings.Contains(warnings[0].Message, "Auto-reload") {
+		t.Errorf("BALANCE_LOW explains auto-reload, so FUNDS_LOW shouldn't, got %q", warnings[0].Message)
+	}
+	if !strings.Contains(warnings[1].Message, "hasn't refilled the wallet yet") {
+		t.Errorf("expected BALANCE_LOW to say auto-reload hasn't refilled, got %q", warnings[1].Message)
+	}
+}
+
+func TestForecastWallet_ABalanceThatIsNotLowDoesntWarn(t *testing.T) {
+	no, five := false, 5.0
+	usage := octoberUsage(0, 20, nil)
+	usage.Balance.Low, usage.Balance.LowThreshold = &no, &five
+	_, funds, _, warnings, err := forecastWallet(statusNow, usage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if funds.Low == nil || *funds.Low {
+		t.Errorf("expected funds.low false, got %v", funds.Low)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("expected no warnings, got %+v", warnings)
+	}
+}
+
 func TestForecastWallet_ZeroBalanceIsLowNow(t *testing.T) {
 	_, funds, _, warnings, err := forecastWallet(statusNow, octoberUsage(12, 0, nil), nil)
 	if err != nil {
@@ -162,6 +293,29 @@ func TestForecastWallet_AgentUsageNeverDrawsOnFunds(t *testing.T) {
 	}
 	if warnings[1].Meter != "agent_usage" || !strings.Contains(warnings[1].Message, "can't be paid for from funds") {
 		t.Errorf("expected the agent usage warning to say it can't use funds, got %+v", warnings[1])
+	}
+	if !strings.Contains(warnings[1].Message, "Run 'cio billing agent-reset' to buy a reset.") {
+		t.Errorf("expected the agent usage warning to name the reset, got %q", warnings[1].Message)
+	}
+	if warnings[2].Meter != "ai_credits" || strings.Contains(warnings[2].Message, "agent-reset") {
+		t.Errorf("expected the ai_credits warning not to name the reset, got %+v", warnings[2])
+	}
+}
+
+func TestForecastWallet_AgentGrantRunningLowNamesTheReset(t *testing.T) {
+	// 300 of 600 used in 6 days runs out on Oct 13, before the period ends.
+	usage := octoberUsage(6, 500, map[string]walletMeter{
+		"agent_usage": {GrantTotal: 600, GrantUsed: 300, GrantRemaining: 300, TotalUsed: 300},
+	})
+	_, _, _, warnings, err := forecastWallet(statusNow, usage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || warnings[0].Meter != "agent_usage" || !strings.Contains(warnings[0].Message, "stops then") {
+		t.Fatalf("expected one running-low agent usage warning, got %+v", warnings)
+	}
+	if !strings.Contains(warnings[0].Message, "Run 'cio billing agent-reset' to buy a reset.") {
+		t.Errorf("expected the agent usage warning to name the reset, got %q", warnings[0].Message)
 	}
 }
 

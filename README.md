@@ -128,8 +128,19 @@ one exchange, and tokens refresh 60 seconds before expiry or after a 401.
 Set `CIO_CONFIG` to a separate file when another account must not share your
 stored profiles. An empty or unset value uses `~/.cio/config.json`. Relative
 paths resolve from the current directory. The override applies to credential
-reads, writes, stored-profile JWT caching, and profile commands. Other caches
-stay in `~/.cio`.
+reads, writes, stored-profile JWT caching, and profile commands. Caches go in the CLI home
+(`$CIO_HOME`, or `~/.cio`) when it can be written.
+
+Set `CIO_HOME` to move everything the CLI writes, including the default config
+file and its caches, from `~/.cio` to another directory. The caches hold API
+specs, skills and the low-funds check's hourly throttle, which the CLI can
+download or rebuild. If it can't write to its home, such as in a sandbox with a
+read-only home directory, it keeps the caches in the user cache folder
+(`os.UserCacheDir()/cio`) or, failing that, in `cio-<uid>` in the temp
+directory. The CLI creates that folder so only you can use it, and it won't
+use one that another user owns or can write to. Your config file and
+credentials stay in the home, so `cio auth signup verify` stops before creating
+an account when it can't save credentials there.
 
 ```bash
 CIO_CONFIG="$HOME/.cio/agent.json" cio auth login --from-clipboard --wait
@@ -335,7 +346,7 @@ jq expressions) or error text.
 The CLI uses a **generic `api` command + route registry** architecture:
 
 1. `cio api <path>` — a single command that takes any API path with `{placeholder}` params
-2. OpenAPI specs are downloaded from the live API on first use and cached locally under `~/.cio/cache/specs/` (24h TTL, ETag-based conditional refresh). Use `cio schema --refresh` to force re-download.
+2. OpenAPI specs are downloaded from the live API on first use and cached locally under `~/.cio/cache/specs/` (or `$CIO_HOME/cache/specs/`, or the fallback cache folder described above) (24h TTL, ETag-based conditional refresh). Use `cio schema --refresh` to force re-download.
 3. `internal/routes/enrichment.json` — summaries, param descriptions, query params for routes not yet annotated in the OpenAPI spec
 
 ```bash

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/customerio/cli/internal/ciohome"
 	"github.com/customerio/cli/internal/filelock"
 	"github.com/customerio/cli/internal/useragent"
 )
@@ -20,7 +21,7 @@ import (
 const (
 	defaultSpecTTL   = 24 * time.Hour
 	defaultBaseURL   = "https://us.fly.customer.io"
-	specCacheSubdir  = "cache/specs"
+	specCacheName    = "specs"
 	metaFileName     = "meta.json"
 	cacheDirMode     = 0700
 	specDownloadSize = 10 << 20 // 10MB max per spec
@@ -119,11 +120,11 @@ func (o *LoadRegistryOptions) resolveCacheDir() (string, error) {
 	if o.CacheDir != "" {
 		base = o.CacheDir
 	} else {
-		home, err := os.UserHomeDir()
+		dir, err := ciohome.CacheDir(specCacheName)
 		if err != nil {
-			return "", fmt.Errorf("get home dir: %w", err)
+			return "", err
 		}
-		base = filepath.Join(home, ".cio", specCacheSubdir)
+		base = dir
 	}
 	if o.CacheKey != "" {
 		return filepath.Join(base, CacheKeyDir(o.CacheKey)), nil

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/customerio/cli/internal/ciohome"
 	"github.com/customerio/cli/internal/filelock"
 	"github.com/customerio/cli/internal/runreport"
 	"github.com/customerio/cli/internal/useragent"
@@ -22,7 +23,7 @@ import (
 const (
 	defaultSkillsTTL   = 5 * time.Minute
 	defaultBaseURL     = "https://us.fly.customer.io"
-	skillsCacheSubdir  = "cache/skills"
+	skillsCacheName    = "skills"
 	skillsCacheFile    = "skills.json"
 	metaFileName       = "meta.json"
 	cacheDirMode       = 0700
@@ -169,14 +170,7 @@ func (o *LoadOptions) resolveCacheDir() (string, error) {
 	if o.CacheDir != "" {
 		return o.CacheDir, nil
 	}
-	if v := os.Getenv("CIO_SKILLS_CACHE_DIR"); v != "" {
-		return v, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("get home dir: %w", err)
-	}
-	return filepath.Join(home, ".cio", skillsCacheSubdir), nil
+	return ciohome.CacheDir(skillsCacheName)
 }
 
 func (o *LoadOptions) resolveTTL() time.Duration {

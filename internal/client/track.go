@@ -58,6 +58,7 @@ func DoTrack(ctx context.Context, req TrackRequest) (json.RawMessage, error) {
 	httpReq.Header.Set("Authorization", "Bearer "+req.ServiceAccountToken)
 	httpReq.Header.Set(WorkspaceIDHeader, req.WorkspaceID)
 	setStandardHeaders(httpReq)
+	setCostHeaders(httpReq)
 
 	resp, err := sendTracked(httpClient, httpReq)
 	if err != nil {
@@ -78,6 +79,7 @@ func DoTrack(ctx context.Context, req TrackRequest) (json.RawMessage, error) {
 		}
 		return nil, apiErr
 	}
+	recordSendCost(resp.Header)
 
 	if len(respBody) == 0 {
 		return json.RawMessage("null"), nil

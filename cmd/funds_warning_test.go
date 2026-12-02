@@ -177,6 +177,42 @@ func TestFundsWarning_WarnsAfterEachMeteredSend(t *testing.T) {
 	}
 }
 
+func TestFundsWarning_WarnsAfterASendWhenTheServerSaysTheBalanceIsLow(t *testing.T) {
+	s := setupFundsTest(t, "sa_live_funds_low")
+	today := time.Now().UTC()
+	// No spend, so the forecast alone wouldn't warn; the server's low flag does.
+	s.set("/v1/accounts/1/billing/wallet/usage", http.StatusOK, fmt.Sprintf(
+		`{"start":%q,"end":%q,"balance":{"used":0,"remaining":3,"low":true,"low_threshold":5,"auto_top_up":false},"meters":{}}`,
+		today.AddDate(0, 0, -9).Format(time.DateOnly), today.AddDate(0, 0, 20).Format(time.DateOnly)))
+
+	stdout, stderr, err := sendEmail()
+	expectSendSucceeded(t, stdout, stderr, err)
+	if got := strings.Count(stderr, `"code":"BALANCE_LOW"`); got != 1 {
+		t.Fatalf("expected one BALANCE_LOW warning, got %d in %q", got, stderr)
+	}
+	if strings.Contains(stderr, `"code":"FUNDS_LOW"`) {
+		t.Errorf("funds last the period, so expected no FUNDS_LOW, got %q", stderr)
+	}
+	if !strings.Contains(stderr, "at or below the $5.00 low-balance threshold") {
+		t.Errorf("expected the low-balance warning, got %q", stderr)
+	}
+}
+
+func TestFundsWarning_PrintsBothWarningsOnceEachWhenALowBalanceAlsoRunsOut(t *testing.T) {
+	s := setupFundsTest(t, "sa_live_funds_both")
+	today := time.Now().UTC()
+	s.set("/v1/accounts/1/billing/wallet/usage", http.StatusOK, fmt.Sprintf(
+		`{"start":%q,"end":%q,"balance":{"used":38.4,"remaining":3,"low":true,"low_threshold":5,"auto_top_up":false},"meters":{}}`,
+		today.AddDate(0, 0, -9).Format(time.DateOnly), today.AddDate(0, 0, 20).Format(time.DateOnly)))
+
+	stdout, stderr, err := sendEmail()
+	expectSendSucceeded(t, stdout, stderr, err)
+	funds, low := strings.Index(stderr, `"code":"FUNDS_LOW"`), strings.Index(stderr, `"code":"BALANCE_LOW"`)
+	if strings.Count(stderr, `"code":"FUNDS_LOW"`) != 1 || strings.Count(stderr, `"code":"BALANCE_LOW"`) != 1 || funds > low {
+		t.Fatalf("expected one FUNDS_LOW then one BALANCE_LOW, got %q", stderr)
+	}
+}
+
 func TestFundsWarning_ChecksOnceAnHourPerToken(t *testing.T) {
 	server := setupFundsTest(t, "sa_live_funds")
 

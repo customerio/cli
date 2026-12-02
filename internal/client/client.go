@@ -640,6 +640,8 @@ func (c *Client) doOnce(ctx context.Context, method, rawURL, accessToken string,
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
 	setStandardHeaders(req)
+	// Only App API and Track API calls can send, so only they carry the cost headers (see cost.go).
+	setCostHeaders(req)
 
 	resp, err := sendTracked(c.httpClient, req)
 	if err != nil {
@@ -664,6 +666,8 @@ func (c *Client) doOnce(ctx context.Context, method, rawURL, accessToken string,
 		}
 		return nil, apiErr
 	}
+
+	recordSendCost(resp.Header)
 
 	if len(respBody) == 0 {
 		return json.RawMessage("null"), nil
