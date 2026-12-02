@@ -360,6 +360,11 @@ Token resolution order:
 			if creds, err := client.ReadCredentials(); err == nil {
 				token = creds.ServiceAccountToken
 			}
+			// Logins are saved to the config file, so say now if they can't
+			// be, before the agent walks the user through one.
+			if err := client.CheckConfigWritable(); err != nil {
+				printWarning(cmd, "CONFIG_NOT_WRITABLE", "the CLI can't save credentials, so 'cio auth login' and 'cio auth signup verify' will fail until this is fixed. Cause: "+err.Error())
+			}
 		}
 
 		if token == "" {
@@ -536,6 +541,16 @@ func runAuthSignupVerify(cmd *cobra.Command, args []string) error {
 			"body": json.RawMessage(body),
 		}
 		return output.FprintJSON(cmd.OutOrStdout(), dryRun)
+	}
+
+	// Verify creates the account, so check first that its credentials can be
+	// saved: otherwise a read-only home leaves the user with an account and no
+	// saved login.
+	if err := client.CheckConfigWritable(); err != nil {
+		output.PrintError(output.CodeGeneralError, err.Error(), map[string]any{
+			"hint": "No account was created. Fix the location, then run this command again. If the code has expired, run 'cio auth signup start' for a new one.",
+		})
+		return err
 	}
 
 	result, err := client.PostAnonymous(cmd.Context(), baseURL, "/v1/account_signup/code", body, timeout)

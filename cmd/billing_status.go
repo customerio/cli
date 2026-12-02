@@ -36,7 +36,12 @@ Output:
   period     the billing period's first and last day
   funds      balance_usd, spent_usd this period, daily_spend_usd, and
              runs_out_on (today when the balance is zero, null when funds
-             last the period)
+             last the period). low, low_threshold_usd and auto_reload say
+             whether the balance is at or below the point where Billing
+             shows Low balance: the auto-reload threshold while auto-reload
+             is on, and $5 otherwise. They're left out by older servers and
+             when the auto-reload settings can't be read, and without
+             billing access only low is shown
   meters     per meter: usage, free grant left, grant_runs_out_on (today
              once it's used up, null when it lasts the period), and
              rate_usd per unit
@@ -49,8 +54,10 @@ Output:
              account against its storage limit, with zone ok, soft (past
              the limit, new ones still stored) or hard (new ones refused).
              It's left out when the account has no storage limit.
-  warnings   FUNDS_LOW, GRANT_LOW, LIMIT_NEAR or LIMIT_REACHED, each with a
-             message to pass on
+  warnings   FUNDS_LOW (no funds left, or funds run out this period at the
+             current rate), BALANCE_LOW (the balance is at or below its
+             low-balance threshold; both can appear), GRANT_LOW, LIMIT_NEAR
+             or LIMIT_REACHED, each with a message to pass on
 
 Examples:
   cio billing status
@@ -107,6 +114,11 @@ const storageNearShare = 0.85
 type walletBalance struct {
 	Used      float64 `json:"used"`
 	Remaining float64 `json:"remaining"`
+	// Low, LowThreshold and AutoTopUp are absent from servers that predate them. Without billing access only Low is
+	// sent.
+	Low          *bool    `json:"low"`
+	LowThreshold *float64 `json:"low_threshold"`
+	AutoTopUp    *bool    `json:"auto_top_up"`
 }
 
 type walletMeter struct {
@@ -136,6 +148,10 @@ type fundsStatus struct {
 	SpentUSD      float64 `json:"spent_usd"`
 	DailySpendUSD float64 `json:"daily_spend_usd"`
 	RunsOutOn     *string `json:"runs_out_on"`
+	// Low, LowThresholdUSD and AutoReload pass on the server's low balance rule, the one the billing page uses.
+	Low             *bool    `json:"low,omitempty"`
+	LowThresholdUSD *float64 `json:"low_threshold_usd,omitempty"`
+	AutoReload      *bool    `json:"auto_reload,omitempty"`
 }
 
 type meterStatus struct {
@@ -436,16 +452,19 @@ func forecastWallet(now time.Time, usage walletUsage, rates map[string]float64) 
 	}
 
 	funds := fundsStatus{
-		BalanceUSD:    roundCents(usage.Balance.Remaining),
-		SpentUSD:      roundCents(usage.Balance.Used),
-		DailySpendUSD: roundCents(dailySpend),
+		BalanceUSD:      roundCents(usage.Balance.Remaining),
+		SpentUSD:        roundCents(usage.Balance.Used),
+		DailySpendUSD:   roundCents(dailySpend),
+		Low:             usage.Balance.Low,
+		LowThresholdUSD: usage.Balance.LowThreshold,
+		AutoReload:      usage.Balance.AutoTopUp,
 	}
 	var fundsWarning *billingWarning
 	if usage.Balance.Remaining <= 0 {
 		funds.RunsOutOn = dateOf(now)
 		fundsWarning = &billingWarning{
 			Code:    "FUNDS_LOW",
-			Message: "No funds left. New active profiles beyond the free grant are dropped, and metered sends may fail. Run 'cio billing add-funds' to add funds.",
+			Message: "No funds left. New active profiles beyond the free grant are dropped, and metered sends may fail. Run 'cio billing add-funds' to add funds." + emptyReloadHint(funds),
 		}
 	} else {
 		slices.SortFunc(later, func(a, b rollover) int { return cmp.Compare(a.day, b.day) })
@@ -458,7 +477,7 @@ func forecastWallet(now time.Time, usage walletUsage, rates map[string]float64) 
 				fundsWarning = &billingWarning{
 					Code: "FUNDS_LOW",
 					Message: fmt.Sprintf("Funds run out around %s at the current rate, before the period ends %s. Run 'cio billing add-funds' to add funds.",
-						runsOut.Format("Jan 2"), lastDay.Format("Jan 2")),
+						runsOut.Format("Jan 2"), lastDay.Format("Jan 2")) + forecastReloadHint(funds),
 				}
 				break
 			}
@@ -466,10 +485,65 @@ func forecastWallet(now time.Time, usage walletUsage, rates map[string]float64) 
 			day, rate = next.day, rate+next.perDay
 		}
 	}
-	if fundsWarning != nil {
-		warnings = append([]billingWarning{*fundsWarning}, warnings...)
+	// The low balance warning stands apart from the forecast: a balance can be low while funds last the period, and
+	// running out fast while still above the threshold. An empty wallet already has the no-funds warning.
+	var lowWarning *billingWarning
+	if funds.Low != nil && *funds.Low && usage.Balance.Remaining > 0 {
+		lowWarning = lowBalanceWarning(funds)
 	}
-	return period, funds, meters, warnings, nil
+	var first []billingWarning
+	for _, w := range []*billingWarning{fundsWarning, lowWarning} {
+		if w != nil {
+			first = append(first, *w)
+		}
+	}
+	return period, funds, meters, append(first, warnings...), nil
+}
+
+// lowBalanceWarning is the BALANCE_LOW warning for a balance the server reports at or below its low threshold.
+func lowBalanceWarning(funds fundsStatus) *billingWarning {
+	msg := "The balance is low."
+	if funds.LowThresholdUSD != nil {
+		msg = fmt.Sprintf("The balance is at or below the $%.2f low-balance threshold.", *funds.LowThresholdUSD)
+	}
+	switch {
+	case funds.AutoReload == nil:
+		// Without billing access the server doesn't say whether auto-reload is on, so don't suggest turning it on.
+		msg += " Run 'cio billing add-funds' to add funds."
+	case *funds.AutoReload:
+		// The server flags the balance low only once it's at the threshold, so auto-reload hasn't refilled it yet.
+		msg += " Auto-reload is on but hasn't refilled the wallet yet. Check the payment method and the auto-reload monthly cap in Billing, or run 'cio billing add-funds' to add funds."
+	default:
+		msg += " Run 'cio billing add-funds' to add funds, and turn on auto-reload in Billing so the wallet refills before it runs out."
+	}
+	return &billingWarning{Code: "BALANCE_LOW", Message: msg}
+}
+
+// emptyReloadHint ends the no-funds message with the auto-reload state, when the server reports it. An empty wallet
+// with auto-reload on means a refill didn't happen.
+func emptyReloadHint(funds fundsStatus) string {
+	switch {
+	case funds.AutoReload == nil:
+		return ""
+	case *funds.AutoReload:
+		return " Auto-reload is on but hasn't refilled the wallet, so check the payment method and the auto-reload monthly cap in Billing."
+	default:
+		return " Turn on auto-reload in Billing so the wallet refills before it runs out."
+	}
+}
+
+// forecastReloadHint ends the run-out forecast with the auto-reload state, when the server reports it. The forecast
+// says nothing about whether the balance is low yet, so it never suggests a refill has failed. A low balance gets no
+// hint here: BALANCE_LOW, which follows, says why auto-reload hasn't refilled it.
+func forecastReloadHint(funds fundsStatus) string {
+	switch {
+	case funds.AutoReload == nil, funds.Low != nil && *funds.Low:
+		return ""
+	case *funds.AutoReload:
+		return " Auto-reload is on, so it refills the wallet when the balance falls to its threshold."
+	default:
+		return " Turn on auto-reload in Billing so the wallet refills before it runs out."
+	}
 }
 
 func grantWarning(meter string, usedUp bool, runsOut, lastDay time.Time) billingWarning {
@@ -477,9 +551,9 @@ func grantWarning(meter string, usedUp bool, runsOut, lastDay time.Time) billing
 	var msg string
 	switch {
 	case meter == agentUsageMeter && usedUp:
-		msg = fmt.Sprintf("The free %s grant is used up, and %s can't be paid for from funds.", label, label)
+		msg = fmt.Sprintf("The free %s grant is used up, and %s can't be paid for from funds. Run 'cio billing agent-reset' to buy a reset.", label, label)
 	case meter == agentUsageMeter:
-		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. %s can't be paid for from funds, so it stops then.",
+		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. %s can't be paid for from funds, so it stops then. Run 'cio billing agent-reset' to buy a reset.",
 			label, runsOut.Format("Jan 2"), lastDay.Format("Jan 2"), capitalize(label))
 	default:
 		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. After that, %s are paid for from funds.",

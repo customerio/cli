@@ -29,6 +29,8 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Unsetenv("CIO_CONFIG")
 	_ = os.Unsetenv("CIO_TOKEN")
+	// A developer's own CIO_HOME would otherwise win over each test's HOME.
+	_ = os.Unsetenv("CIO_HOME")
 	os.Exit(m.Run())
 }
 

@@ -61,12 +61,11 @@ func newPlanServer(t *testing.T) *planServer {
 	return s
 }
 
-// planEnv isolates HOME and a cache dir shared across the test's runs, and
+// planEnv isolates HOME, which holds the cache shared across the test's runs, and
 // logs in as an account so skills fetches are authenticated.
 func planEnv(t *testing.T) {
 	t.Helper()
 	isolateSkillsHome(t)
-	t.Setenv("CIO_SKILLS_CACHE_DIR", t.TempDir())
 	if err := client.WriteCredentials(&client.Credentials{
 		ServiceAccountToken: "sa_live_plan",
 		AccountID:           "1",

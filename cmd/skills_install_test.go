@@ -21,7 +21,7 @@ func runInstallCommand(t *testing.T, srv *httptest.Server, home string, args ...
 	t.Helper()
 
 	cacheDir := t.TempDir()
-	t.Setenv("CIO_SKILLS_CACHE_DIR", cacheDir)
+	t.Setenv("CIO_HOME", cacheDir)
 	t.Setenv("HOME", home)
 
 	cmd := rootCmd

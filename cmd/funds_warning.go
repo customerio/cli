@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/customerio/cli/internal/ciohome"
 	"github.com/customerio/cli/internal/client"
 	"github.com/customerio/cli/internal/filelock"
 	"github.com/customerio/cli/internal/routes"
@@ -45,12 +46,15 @@ type fundsCheckState struct {
 }
 
 // warnIfFundsLow prints a FUNDS_LOW warning after a metered send when the
-// account's funds are gone or will run out before the billing period ends.
+// account's funds are gone or will run out before the billing period ends, and
+// a BALANCE_LOW warning when the server reports the balance at or below its
+// low-balance threshold.
 //
 // It is best-effort: every failure is swallowed, so the send's output and exit
 // code never change. It checks at most once an hour per service account token,
-// throttled in ~/.cio/cache/funds under a hash of the token, so a token from
-// CIO_TOKEN or --token is throttled the same way as a profile's.
+// throttled in the funds cache (see ciohome.CacheDir) under a hash of the
+// token, so a token from CIO_TOKEN or --token is throttled the same way as a
+// profile's. With no cache folder at all, it skips the check.
 func warnIfFundsLow(cmd *cobra.Command, sendPath, saToken string) {
 	if !meteredSendPaths[sendPath] {
 		return
@@ -103,9 +107,8 @@ func warnIfFundsLow(cmd *cobra.Command, sendPath, saToken string) {
 		return
 	}
 	for _, w := range warnings {
-		if w.Code == "FUNDS_LOW" {
+		if w.Code == "FUNDS_LOW" || w.Code == "BALANCE_LOW" {
 			printWarning(cmd, w.Code, w.Message)
-			return
 		}
 	}
 }
@@ -172,7 +175,7 @@ func readWallet(ctx context.Context, c *client.Client, accountID string) (wallet
 	return usage, rates.Rates, nil
 }
 
-// fundsCache is one token's file in ~/.cio/cache/funds. One lock covers the
+// fundsCache is one token's file in the funds cache. One lock covers the
 // directory, held only while a file is read or written, never across a request.
 type fundsCache struct {
 	lockPath string
@@ -180,12 +183,8 @@ type fundsCache struct {
 }
 
 func openFundsCache(saToken string) (*fundsCache, error) {
-	configDir, err := client.ConfigDir()
+	dir, err := ciohome.CacheDir("funds")
 	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(configDir, "cache", "funds")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	return &fundsCache{

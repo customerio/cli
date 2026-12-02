@@ -87,6 +87,7 @@ func init() {
 	flags.Int("page", 0, "Page number")
 	flags.Int("limit", 0, "Page size")
 	flags.Bool("page-all", false, "Auto-paginate, emit NDJSON")
+	flags.String("accept-quote", "", "Approve the Flex send a COST_CONFIRMATION_REQUIRED error quoted, after the user agreed to its cost")
 
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		// Record the command for the X-CIO-Command header before anything can
@@ -109,6 +110,13 @@ func init() {
 			client.SetActiveProfile(profile)
 		}
 
+		acceptQuote, _ := cmd.Flags().GetString("accept-quote")
+		if acceptQuote = strings.TrimSpace(acceptQuote); acceptQuote != "" && !client.ValidQuote(acceptQuote) {
+			err := fmt.Errorf("--accept-quote takes the quote from a COST_CONFIRMATION_REQUIRED error, unchanged")
+			output.PrintError(output.CodeValidationError, err.Error(), map[string]string{"flag": "--accept-quote"})
+			return err
+		}
+		client.SetAcceptQuote(acceptQuote)
 		reportBespokeRoutes(cmd)
 
 		// Bind environment variables as fallback defaults.
@@ -386,12 +394,11 @@ func Execute() {
 	}
 
 	cmd, err := rootCmd.ExecuteC()
+	// After Execute, not in a post-run hook, so a command that fails after a send went through still reports the charge.
+	reportSendCost(rootCmd)
 	exitCode := 0
 	if err != nil {
-		exitCode = output.PrintedExitCode()
-		if exitCode == 0 {
-			exitCode = output.PrintError(output.CodeGeneralError, err.Error(), nil)
-		}
+		exitCode = exitStatus(err)
 	}
 	if reportPath != "" {
 		reportCommandFailure(cmd, err)
@@ -399,5 +406,21 @@ func Execute() {
 	}
 	if exitCode != 0 {
 		os.Exit(exitCode)
+	}
+}
+
+// exitStatus returns the exit status for err, printing it as a general error
+// unless a command already printed a structured error.
+func exitStatus(err error) int {
+	if code := output.PrintedExitCode(); code != 0 {
+		return code
+	}
+	return output.PrintError(output.CodeGeneralError, err.Error(), nil)
+}
+
+// reportSendCost warns with the cost of the Flex sends this run started, if any.
+func reportSendCost(cmd *cobra.Command) {
+	if cents, ok := client.TakeSendCost(); ok {
+		printWarning(cmd, "SEND_COST", fmt.Sprintf("This send costs about %s from the Flex wallet (%d cents).", client.FormatCents(cents), cents))
 	}
 }

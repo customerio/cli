@@ -3,8 +3,10 @@ package cmd
 import (
 	_ "embed"
 	"fmt"
+	"os"
 	"strings"
 
+	"github.com/customerio/cli/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -29,9 +31,28 @@ Example:
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		loginURL := resolveCLILoginURL(resolveLoginBaseURL(cmd))
-		_, err := fmt.Fprint(cmd.OutOrStdout(), strings.ReplaceAll(primeContext, defaultCLILoginURL, loginURL))
+		out := environmentWarnings() + strings.ReplaceAll(primeContext, defaultCLILoginURL, loginURL)
+		_, err := fmt.Fprint(cmd.OutOrStdout(), out)
 		return err
 	},
+}
+
+// environmentWarnings explains, ahead of the reference, what this environment
+// stops the CLI from doing, so the agent can tell the user before starting.
+// It is empty when the CLI can save credentials. A read-only home needs no
+// warning for caches: ciohome.CacheDir moves them to another folder.
+func environmentWarnings() string {
+	if os.Getenv("CIO_TOKEN") != "" {
+		return ""
+	}
+	err := client.CheckConfigWritable()
+	if err == nil {
+		return ""
+	}
+	return "## Warning: this environment limits the CLI\n\n" +
+		"- The CLI can't save credentials, so `cio auth login` and `cio auth signup verify` will fail. " +
+		"Before you sign the user up or in, set `CIO_HOME` to a writable folder, or `CIO_CONFIG` to a writable file path. Cause: " +
+		err.Error() + "\n\n"
 }
 
 func init() {

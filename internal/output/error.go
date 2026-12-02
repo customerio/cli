@@ -25,6 +25,8 @@ const (
 	CodeAuthError       = "AUTH_ERROR"
 	CodeAuthzError      = "AUTHZ_ERROR"
 	CodeAPIError        = "API_ERROR"
+	// CodeCostConfirmationRequired means a Flex send was held until its cost is approved.
+	CodeCostConfirmationRequired = "COST_CONFIRMATION_REQUIRED"
 )
 
 // ExitCodeForError returns the process exit code for the given error code.
@@ -36,7 +38,7 @@ func ExitCodeForError(code string) int {
 		return ExitAuth
 	case CodeAuthzError:
 		return ExitAuthz
-	case CodeAPIError:
+	case CodeAPIError, CodeCostConfirmationRequired:
 		return ExitAPI
 	default:
 		return ExitGeneral
