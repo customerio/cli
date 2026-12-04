@@ -20,22 +20,22 @@ import (
 
 var billingStatusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Show Flex funds, free grants, forecasts and plan limits",
-	Long: `Show what a Flex account has left this billing period, when funds or a free
+	Short: "Show Flex credits, free grants, forecasts and plan limits",
+	Long: `Show what a Flex account has left this billing period, when credits or a free
 grant will run out at the current rate, and how close each workspace is to its
 plan limits. Read-only, so it runs under --read-only.
 
 Forecasts use the average daily usage so far this period and stop at the
 period end, when the free grants renew. When a meter's free grant runs out, its
-usage is paid for from funds, so the funds forecast speeds up from that day.
-Agent usage is the exception: it can't draw on funds, so it stops instead.
+usage is paid for from credits, so the credits forecast speeds up from that day.
+Agent usage is the exception: it can't draw on credits, so it stops instead.
 
 Flex accounts only. The login needs access to the account's billing.
 
 Output:
   period     the billing period's first and last day
   funds      balance_usd, spent_usd this period, daily_spend_usd, and
-             runs_out_on (today when the balance is zero, null when funds
+             runs_out_on (today when the balance is zero, null when credits
              last the period). low, low_threshold_usd and auto_reload say
              whether the balance is at or below the point where Billing
              shows Low balance: the auto-reload threshold while auto-reload
@@ -54,7 +54,7 @@ Output:
              account against its storage limit, with zone ok, soft (past
              the limit, new ones still stored) or hard (new ones refused).
              It's left out when the account has no storage limit.
-  warnings   FUNDS_LOW (no funds left, or funds run out this period at the
+  warnings   FUNDS_LOW (no credits left, or credits run out this period at the
              current rate), BALANCE_LOW (the balance is at or below its
              low-balance threshold; both can appear), GRANT_LOW, LIMIT_NEAR
              or LIMIT_REACHED, each with a message to pass on
@@ -464,7 +464,7 @@ func forecastWallet(now time.Time, usage walletUsage, rates map[string]float64) 
 		funds.RunsOutOn = dateOf(now)
 		fundsWarning = &billingWarning{
 			Code:    "FUNDS_LOW",
-			Message: "No funds left. New active profiles beyond the free grant are dropped, and metered sends may fail. Run 'cio billing add-funds' to add funds." + emptyReloadHint(funds),
+			Message: "No credits left. New active profiles beyond the free grant are dropped, and metered sends may fail. Run 'cio billing buy-credits' to buy credits." + emptyReloadHint(funds),
 		}
 	} else {
 		slices.SortFunc(later, func(a, b rollover) int { return cmp.Compare(a.day, b.day) })
@@ -476,7 +476,7 @@ func forecastWallet(now time.Time, usage walletUsage, rates map[string]float64) 
 				funds.RunsOutOn = dateOf(runsOut)
 				fundsWarning = &billingWarning{
 					Code: "FUNDS_LOW",
-					Message: fmt.Sprintf("Funds run out around %s at the current rate, before the period ends %s. Run 'cio billing add-funds' to add funds.",
+					Message: fmt.Sprintf("Credits run out around %s at the current rate, before the period ends %s. Run 'cio billing buy-credits' to buy credits.",
 						runsOut.Format("Jan 2"), lastDay.Format("Jan 2")) + forecastReloadHint(funds),
 				}
 				break
@@ -509,12 +509,12 @@ func lowBalanceWarning(funds fundsStatus) *billingWarning {
 	switch {
 	case funds.AutoReload == nil:
 		// Without billing access the server doesn't say whether auto-reload is on, so don't suggest turning it on.
-		msg += " Run 'cio billing add-funds' to add funds."
+		msg += " Run 'cio billing buy-credits' to buy credits."
 	case *funds.AutoReload:
 		// The server flags the balance low only once it's at the threshold, so auto-reload hasn't refilled it yet.
-		msg += " Auto-reload is on but hasn't refilled the wallet yet. Check the payment method and the auto-reload monthly cap in Billing, or run 'cio billing add-funds' to add funds."
+		msg += " Auto-reload is on but hasn't refilled the wallet yet. Check the payment method and the auto-reload monthly cap in Billing, or run 'cio billing buy-credits' to buy credits."
 	default:
-		msg += " Run 'cio billing add-funds' to add funds, and turn on auto-reload in Billing so the wallet refills before it runs out."
+		msg += " Run 'cio billing buy-credits' to buy credits, and turn on auto-reload in Billing so the wallet refills before it runs out."
 	}
 	return &billingWarning{Code: "BALANCE_LOW", Message: msg}
 }
@@ -546,17 +546,28 @@ func forecastReloadHint(funds fundsStatus) string {
 	}
 }
 
+// meterLabels names meters whose display name isn't their key with spaces.
+var meterLabels = map[string]string{
+	"ai_credits": "LLM Run Credits",
+}
+
 func grantWarning(meter string, usedUp bool, runsOut, lastDay time.Time) billingWarning {
-	label := strings.ReplaceAll(meter, "_", " ")
+	label, ok := meterLabels[meter]
+	if !ok {
+		label = strings.ReplaceAll(meter, "_", " ")
+	}
 	var msg string
 	switch {
+	case meter == "ai_credits":
+		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. After that, LLM runs are paid for from credits.",
+			label, runsOut.Format("Jan 2"), lastDay.Format("Jan 2"))
 	case meter == agentUsageMeter && usedUp:
-		msg = fmt.Sprintf("The free %s grant is used up, and %s can't be paid for from funds. Run 'cio billing agent-reset' to buy a reset.", label, label)
+		msg = fmt.Sprintf("The free %s grant is used up, and %s can't be paid for from credits. Run 'cio billing agent-reset' to buy a reset.", label, label)
 	case meter == agentUsageMeter:
-		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. %s can't be paid for from funds, so it stops then. Run 'cio billing agent-reset' to buy a reset.",
+		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. %s can't be paid for from credits, so it stops then. Run 'cio billing agent-reset' to buy a reset.",
 			label, runsOut.Format("Jan 2"), lastDay.Format("Jan 2"), capitalize(label))
 	default:
-		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. After that, %s are paid for from funds.",
+		msg = fmt.Sprintf("The free %s grant runs out around %s, before the period ends %s. After that, %s are paid for from credits.",
 			label, runsOut.Format("Jan 2"), lastDay.Format("Jan 2"), label)
 	}
 	return billingWarning{Code: "GRANT_LOW", Message: msg, Meter: meter}

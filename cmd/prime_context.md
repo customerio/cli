@@ -222,6 +222,52 @@ cio api /v1/environments/{environment_id}/segments \
   --params '{"environment_id": "1"}' --page-all --jq '{id, name}'
 ```
 
+## Billing Status (Flex)
+
+On a Flex account, `cio billing status` reports the balance, this period's
+spend, each meter's free grant, when credits or a grant run out at the current
+rate, and how close each workspace is to its plan limits. It only reads, so it
+works under `--read-only`.
+
+```bash
+cio billing status --jq .warnings
+```
+
+- Pass on each warning's `message` as written.
+- `FUNDS_LOW` means credits are gone or run out before the period ends. Offer
+  `cio billing buy-credits` once the person is ready to pay.
+- After `cio send email`, `cio transactional send email` or
+  `cio transactional send sms`, a `FUNDS_LOW` warning on stderr means the
+  same thing. The send was accepted. The CLI checks at most once an hour.
+- `GRANT_LOW` means a meter's free grant runs out this period. After that, its
+  usage is paid for from credits.
+- `LIMIT_NEAR` and `LIMIT_REACHED` cover workspaces, custom object types and
+  data-driven segments.
+- `funds.runs_out_on` and `meters.<meter>.grant_runs_out_on` are null when
+  they last the period.
+- On another plan, or for a login that can't read billing, the command fails
+  with a `message` that says why.
+
+## Buying Credits (Flex)
+
+On a Flex account, `cio billing buy-credits` prints a one-time link that signs
+the browser in and opens Buy credits. The person pays on that page; the CLI never
+charges anything. Run it once the person says they're ready to buy credits, and
+give them the `url`.
+
+```bash
+cio billing buy-credits --jq .url -r
+```
+
+- The link lasts `expires_in` seconds (60) and works once. If it expires, run
+  the command again for a fresh one.
+- `"sign_in_required": true` means the account requires SSO. The `url` is then
+  the billing page itself, and the person signs in with SSO there.
+- On another plan, or when the token's creator can't manage billing, the
+  command fails with a `message` that says why. Pass it on as written.
+- It needs a service account token, so it fails when `CIO_ACCESS_TOKEN` is set
+  and under `--read-only`.
+
 ## Errors
 
 Errors are structured JSON on stderr:
@@ -248,13 +294,13 @@ spec omits, where you already know the path; otherwise run `cio schema
 
 ### Sends that cost money
 
-Before you send or schedule a newsletter, start or schedule a campaign, trigger a broadcast, or activate a transactional message, check what it costs: `cio api /v1/environments/{environment_id}/send_cost --params '{"environment_id":"<env>","type":"newsletter","id":"<id>"}'`. `type` is `newsletter`, `campaign`, `api_triggered_broadcast` or `transactional`; for a campaign start, pass `backfill` in the same `--params`, with the same value the start sends. When the response has `is_flex: true` and `metered: true`, tell the user the cost and ask before you send; otherwise go ahead. When `audience_known` is false, the cost covers only one person, so say that the full send will cost more. Include the wallet balance when `balance_visible` is true. When it's false, the balance is hidden from you or couldn't be read, so `balance_cents` and `shortfall_cents` read 0 whatever the wallet holds: don't quote them, and if `wallet_covers` is false, say the wallet can't cover the send. The balance and `wallet_covers` change only what you tell the user, never whether you ask. The server holds each `cio` send that costs Flex funds until the user approves it: the command sends nothing and exits with a `COST_CONFIRMATION_REQUIRED` error that gives the cost and a quote. If the user already approved the cost `send_cost` gave you and the error shows the same cost, run the same command again with `--accept-quote <quote>`, and don't ask them again. Otherwise tell the user the cost from the error and ask first. A quote approves that one send, once, within an hour. A send that goes through prints its cost in a `SEND_COST` warning.
+Before you send or schedule a newsletter, start or schedule a campaign, trigger a broadcast, or activate a transactional message, check what it costs: `cio api /v1/environments/{environment_id}/send_cost --params '{"environment_id":"<env>","type":"newsletter","id":"<id>"}'`. `type` is `newsletter`, `campaign`, `api_triggered_broadcast` or `transactional`; for a campaign start, pass `backfill` in the same `--params`, with the same value the start sends. When the response has `is_flex: true` and `metered: true`, tell the user the cost and ask before you send; otherwise go ahead. When `audience_known` is false, the cost covers only one person, so say that the full send will cost more. Include the wallet balance when `balance_visible` is true. When it's false, the balance is hidden from you or couldn't be read, so `balance_cents` and `shortfall_cents` read 0 whatever the wallet holds: don't quote them, and if `wallet_covers` is false, say the wallet can't cover the send. The balance and `wallet_covers` change only what you tell the user, never whether you ask. The server holds each newsletter, campaign and broadcast send from `cio` that costs Flex credits until the user approves it: the command sends nothing and exits with a `COST_CONFIRMATION_REQUIRED` error that gives the cost and a quote. If the user already approved the cost `send_cost` gave you and the error shows the same cost, run the same command again with `--accept-quote <quote>`, and don't ask them again. Otherwise tell the user the cost from the error and ask first. A quote approves that one send, once, within an hour. A send that goes through prints its cost in a `SEND_COST` warning. The server doesn't hold transactional messages, including `cio transactional send`, because each one is priced per message and sent one at a time.
 
 When `send_cost` has a non-empty `email_redirected_to`, the workspace delivers every email to that one address instead of its recipients. Tell the user that each email in the send goes to that address, isn't charged, and on Flex counts against a limit of 25 such sends a day. Emails past that limit fail instead of sending, so when the send needs more than 25 emails, say that only the first 25 of the day go out. Don't tell them the email reached its recipients. They can turn this off in the workspace's settings.
 
-When `wallet_covers` is false, or a 402 with code `insufficient_funds` says the wallet can't pay, tell the user the cost, the shortfall (from a 402, or from `send_cost` when `balance_visible` is true), and the `add_funds_url`. If auto-reload isn't already on (`cio billing status` shows it as `funds.auto_reload`), suggest turning it on in Billing; if it is on, suggest checking its payment method and monthly cap there. When the response has `held_sends`, also tell them how many sends `held_sends.count` says are already held for lack of funds, even when it's 0, and say "at least" when `capped` is true. Ask before you send, as above. If they still want to send before adding funds, tell them the send may be refused or held until funds arrive, and don't look for another way to send. Never offer to buy funds yourself: the user adds them on the page at `add_funds_url`, or through the link `cio billing add-funds` prints.
+When `wallet_covers` is false, or a 402 with code `insufficient_funds` says the wallet can't pay, tell the user the cost, the shortfall (from a 402, or from `send_cost` when `balance_visible` is true), and the `add_funds_url`. If auto-reload isn't already on (`cio billing status` shows it as `funds.auto_reload`), suggest turning it on in Billing; if it is on, suggest checking its payment method and monthly cap there. When the response has `held_sends`, also tell them how many sends `held_sends.count` says are already held for lack of credits, even when it's 0, and say "at least" when `capped` is true. Ask before you send, as above. If they still want to send before buying credits, tell them the send may be refused or held until they buy credits, and don't look for another way to send. Never offer to buy credits yourself: the user buys them on the page at `add_funds_url`, or through the link `cio billing buy-credits` prints.
 
-When the user asks you to add funds or top up the wallet, run `cio billing add-funds` and give them the `url` it prints. The page it opens is where they choose the amount and pay. When the output has `expires_in`, the link stops working after that many seconds, so give it to them as soon as you run the command, and run it again if they need a fresh link. Pass on the command's `message` as written. Don't make the purchase yourself, and once they say they've paid, run `cio billing status` to confirm the new balance.
+When the user asks you to buy credits, add funds or top up the wallet, run `cio billing buy-credits` and give them the `url` it prints. The page it opens is where they choose the amount and pay. When the output has `expires_in`, the link stops working after that many seconds, so give it to them as soon as you run the command, and run it again if they need a fresh link. Pass on the command's `message` as written. Don't make the purchase yourself, and once they say they've paid, run `cio billing status` to confirm the new balance.
 
 ## Retry Behavior
 
