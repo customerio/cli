@@ -86,15 +86,15 @@ func TestForecastWallet_ALowBalanceWarnsEvenWhenFundsLastThePeriod(t *testing.T)
 	}{
 		"auto-reload on": {
 			balance: walletBalance{Remaining: 8, Low: &yes, LowThreshold: &ten, AutoTopUp: &yes},
-			want:    "The balance is at or below the $10.00 low-balance threshold. Auto-reload is on but hasn't refilled the wallet yet. Check the payment method and the auto-reload monthly cap in Billing, or run 'cio billing add-funds' to add funds.",
+			want:    "The balance is at or below the $10.00 low-balance threshold. Auto-reload is on but hasn't refilled the wallet yet. Check the payment method and the auto-reload monthly cap in Billing, or run 'cio billing buy-credits' to buy credits.",
 		},
 		"auto-reload off": {
 			balance: walletBalance{Remaining: 3, Low: &yes, LowThreshold: &five, AutoTopUp: &no},
-			want:    "The balance is at or below the $5.00 low-balance threshold. Run 'cio billing add-funds' to add funds, and turn on auto-reload in Billing so the wallet refills before it runs out.",
+			want:    "The balance is at or below the $5.00 low-balance threshold. Run 'cio billing buy-credits' to buy credits, and turn on auto-reload in Billing so the wallet refills before it runs out.",
 		},
 		"no billing access": {
 			balance: walletBalance{Remaining: 3, Low: &yes},
-			want:    "The balance is low. Run 'cio billing add-funds' to add funds.",
+			want:    "The balance is low. Run 'cio billing buy-credits' to buy credits.",
 		},
 	}
 	for name, tc := range cases {
@@ -123,7 +123,7 @@ func TestForecastWallet_TheNoFundsWarningNamesAutoReload(t *testing.T) {
 	}{
 		"on":         {autoReload: &yes, suffix: " Auto-reload is on but hasn't refilled the wallet, so check the payment method and the auto-reload monthly cap in Billing."},
 		"off":        {autoReload: &no, suffix: " Turn on auto-reload in Billing so the wallet refills before it runs out."},
-		"not stated": {suffix: "Run 'cio billing add-funds' to add funds."},
+		"not stated": {suffix: "Run 'cio billing buy-credits' to buy credits."},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestForecastWallet_TheNoFundsWarningNamesAutoReload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(warnings) != 1 || !strings.HasPrefix(warnings[0].Message, "No funds left.") || !strings.HasSuffix(warnings[0].Message, tc.suffix) {
+			if len(warnings) != 1 || !strings.HasPrefix(warnings[0].Message, "No credits left.") || !strings.HasSuffix(warnings[0].Message, tc.suffix) {
 				t.Errorf("expected one no-funds warning ending %q, got %+v", tc.suffix, warnings)
 			}
 		})
@@ -216,7 +216,7 @@ func TestForecastWallet_ZeroBalanceIsLowNow(t *testing.T) {
 	if got := deref(funds.RunsOutOn); got != "2026-10-07" {
 		t.Errorf("expected run-out today, got %s", got)
 	}
-	if len(warnings) != 1 || warnings[0].Code != "FUNDS_LOW" || !strings.HasPrefix(warnings[0].Message, "No funds left.") {
+	if len(warnings) != 1 || warnings[0].Code != "FUNDS_LOW" || !strings.HasPrefix(warnings[0].Message, "No credits left.") {
 		t.Errorf("expected the no-funds warning, got %+v", warnings)
 	}
 }
@@ -245,7 +245,7 @@ func TestForecastWallet_GrantRunningOutSpeedsUpTheFundsForecast(t *testing.T) {
 	if !slices.Equal(warningCodes(warnings), []string{"FUNDS_LOW", "GRANT_LOW"}) {
 		t.Fatalf("expected FUNDS_LOW then GRANT_LOW, got %+v", warnings)
 	}
-	if warnings[1].Meter != "active_profiles" || !strings.Contains(warnings[1].Message, "paid for from funds") {
+	if warnings[1].Meter != "active_profiles" || !strings.Contains(warnings[1].Message, "paid for from credits") {
 		t.Errorf("expected the grant warning to say usage moves to funds, got %+v", warnings[1])
 	}
 }
@@ -291,7 +291,7 @@ func TestForecastWallet_AgentUsageNeverDrawsOnFunds(t *testing.T) {
 	if !slices.Equal(warningCodes(warnings), []string{"FUNDS_LOW", "GRANT_LOW", "GRANT_LOW"}) {
 		t.Fatalf("expected FUNDS_LOW and two GRANT_LOW, got %+v", warnings)
 	}
-	if warnings[1].Meter != "agent_usage" || !strings.Contains(warnings[1].Message, "can't be paid for from funds") {
+	if warnings[1].Meter != "agent_usage" || !strings.Contains(warnings[1].Message, "can't be paid for from credits") {
 		t.Errorf("expected the agent usage warning to say it can't use funds, got %+v", warnings[1])
 	}
 	if !strings.Contains(warnings[1].Message, "Run 'cio billing agent-reset' to buy a reset.") {
@@ -299,6 +299,9 @@ func TestForecastWallet_AgentUsageNeverDrawsOnFunds(t *testing.T) {
 	}
 	if warnings[2].Meter != "ai_credits" || strings.Contains(warnings[2].Message, "agent-reset") {
 		t.Errorf("expected the ai_credits warning not to name the reset, got %+v", warnings[2])
+	}
+	if !strings.HasPrefix(warnings[2].Message, "The free LLM Run Credits grant runs out around") || !strings.Contains(warnings[2].Message, "LLM runs are paid for from credits") {
+		t.Errorf("expected the ai_credits warning to say LLM Run Credits, got %q", warnings[2].Message)
 	}
 }
 
@@ -435,7 +438,7 @@ func newStatusServer(t *testing.T, account string) *statusServer {
 const flexStatusAccount = `{"id":1,"billing_vendor":"modern_stripe","gated_features":{"workspaces":{"limit":2},"object_types":{"limit":2},"messaging":{}}}`
 
 func TestBillingStatus_ReportsFundsMetersAndLimits(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newStatusServer(t, flexStatusAccount)
 
 	stdout, stderr, err := executeCommand("billing", "status", "--api-url", server.URL, "--read-only")
@@ -478,7 +481,7 @@ func TestBillingStatus_ReportsFundsMetersAndLimits(t *testing.T) {
 }
 
 func TestBillingStatus_ReportsStoredProfiles(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newStatusServer(t, flexStatusAccount)
 	usage := server.responses["/v1/accounts/1/billing/wallet/usage"]
 	server.responses["/v1/accounts/1/billing/wallet/usage"] = strings.TrimSuffix(strings.TrimSpace(usage), "}") +
@@ -514,7 +517,7 @@ func TestBillingStatus_ReportsStoredProfiles(t *testing.T) {
 }
 
 func TestBillingStatus_NoWarningsIsAnEmptyList(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newStatusServer(t, `{"id":1,"billing_vendor":"modern_stripe","gated_features":{}}`)
 	server.responses["/v1/accounts/current"] = `{"account":{"id":1,"billing_vendor":"modern_stripe","gated_features":{}},"environments":[]}`
 
@@ -528,7 +531,7 @@ func TestBillingStatus_NoWarningsIsAnEmptyList(t *testing.T) {
 }
 
 func TestBillingStatus_JQReadsAField(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newStatusServer(t, flexStatusAccount)
 
 	stdout, stderr, err := executeCommand("billing", "status", "--api-url", server.URL, "--jq", ".funds.balance_usd", "-r")
@@ -541,7 +544,7 @@ func TestBillingStatus_JQReadsAField(t *testing.T) {
 }
 
 func TestBillingStatus_RefusesOtherPlans(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newStatusServer(t, `{"id":1,"billing_vendor":"ordway"}`)
 
 	stdout, _, err := executeCommand("billing", "status", "--api-url", server.URL)
@@ -567,7 +570,7 @@ func TestBillingStatus_PassesOnTheWalletRefusal(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			setupAddFunds(t)
+			setupBuyCredits(t)
 			server := newStatusServer(t, flexStatusAccount)
 			server.statuses["/v1/accounts/1/billing/wallet/usage"] = tc.status
 			server.responses["/v1/accounts/1/billing/wallet/usage"] = tc.body
@@ -587,7 +590,7 @@ func TestBillingStatus_PassesOnTheWalletRefusal(t *testing.T) {
 }
 
 func TestBillingStatus_ReportsTheRestWhenAWorkspaceIsUnreadable(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newStatusServer(t, flexStatusAccount)
 	server.statuses["/v1/environments/102/settings/workspace"] = http.StatusForbidden
 	server.responses["/v1/environments/102/settings/workspace"] = `{"errors":[{"detail":"forbidden","status":"403"}]}`
@@ -618,7 +621,7 @@ func TestBillingStatus_ReportsTheRestWhenAWorkspaceIsUnreadable(t *testing.T) {
 }
 
 func TestBillingStatus_DryRunReadsNothing(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newStatusServer(t, flexStatusAccount)
 
 	stdout, stderr, err := executeCommand("billing", "status", "--api-url", server.URL, "--dry-run")

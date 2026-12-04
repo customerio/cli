@@ -49,3 +49,22 @@ func TestPrime_UsesResolvedTokenPageURL(t *testing.T) {
 		t.Errorf("prime output still names the production token page")
 	}
 }
+
+func TestPrime_IncludesFlexBilling(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	stdout, _, err := executeCommand("prime")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{
+		"## Billing Status (Flex)",
+		"cio billing status --jq .warnings",
+		"## Buying Credits (Flex)",
+		"cio billing buy-credits --jq .url -r",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected prime output to contain %q", want)
+		}
+	}
+}

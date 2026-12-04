@@ -897,7 +897,7 @@ func TestClient_Do_CommandHeader(t *testing.T) {
 		{"no command recorded", "", ""},
 		{"top-level command", "api", "api"},
 		{"nested command", "billing status", "billing status"},
-		{"surrounding space trimmed", " billing add-funds ", "billing add-funds"},
+		{"surrounding space trimmed", " billing buy-credits ", "billing buy-credits"},
 	}
 
 	for _, tc := range cases {
