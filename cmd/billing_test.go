@@ -11,9 +11,9 @@ import (
 
 const flexAccount = `{"id":1,"billing_vendor":"modern_stripe","sso_setting":"off"}`
 
-// addFundsServer answers the token exchange, the account read and the link
+// buyCreditsServer answers the token exchange, the account read and the link
 // mint, and records every request so a test can show nothing was minted.
-type addFundsServer struct {
+type buyCreditsServer struct {
 	*httptest.Server
 	requests int
 	mints    int
@@ -23,9 +23,9 @@ type addFundsServer struct {
 	commands map[string]string
 }
 
-func newAddFundsServer(t *testing.T, account string, mintStatus int, mintResponse string) *addFundsServer {
+func newBuyCreditsServer(t *testing.T, account string, mintStatus int, mintResponse string) *buyCreditsServer {
 	t.Helper()
-	s := &addFundsServer{commands: map[string]string{}}
+	s := &buyCreditsServer{commands: map[string]string{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests++
 		s.commands[r.URL.Path] = r.Header.Get("X-CIO-Command")
@@ -54,7 +54,7 @@ func newAddFundsServer(t *testing.T, account string, mintStatus int, mintRespons
 	return s
 }
 
-func setupAddFunds(t *testing.T) {
+func setupBuyCredits(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CIO_TOKEN", "sa_live_flex")
@@ -63,11 +63,11 @@ func setupAddFunds(t *testing.T) {
 	t.Setenv("CIO_UI_URL", "https://fly.example.test")
 }
 
-func TestBillingAddFunds_PrintsAddFundsLink(t *testing.T) {
-	setupAddFunds(t)
-	server := newAddFundsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+func TestBillingBuyCredits_PrintsBuyCreditsLink(t *testing.T) {
+	setupBuyCredits(t)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-	stdout, stderr, err := executeCommand("billing", "add-funds", "--api-url", server.URL)
+	stdout, stderr, err := executeCommand("billing", "buy-credits", "--api-url", server.URL)
 	if err != nil {
 		t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
 	}
@@ -105,11 +105,11 @@ func TestBillingAddFunds_PrintsAddFundsLink(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_JQReadsTheURL(t *testing.T) {
-	setupAddFunds(t)
-	server := newAddFundsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+func TestBillingBuyCredits_JQReadsTheURL(t *testing.T) {
+	setupBuyCredits(t)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-	stdout, stderr, err := executeCommand("billing", "add-funds", "--api-url", server.URL, "--jq", ".url", "-r")
+	stdout, stderr, err := executeCommand("billing", "buy-credits", "--api-url", server.URL, "--jq", ".url", "-r")
 	if err != nil {
 		t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
 	}
@@ -118,12 +118,12 @@ func TestBillingAddFunds_JQReadsTheURL(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_NamesTheCommandOnEveryRequest(t *testing.T) {
-	setupAddFunds(t)
-	server := newAddFundsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+func TestBillingBuyCredits_NamesTheCommandOnEveryRequest(t *testing.T) {
+	setupBuyCredits(t)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
 	// Flag values must stay off the header: only the command name is sent.
-	if _, stderr, err := executeCommand("billing", "add-funds", "--api-url", server.URL, "--jq", ".url", "-r"); err != nil {
+	if _, stderr, err := executeCommand("billing", "buy-credits", "--api-url", server.URL, "--jq", ".url", "-r"); err != nil {
 		t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
 	}
 
@@ -133,13 +133,33 @@ func TestBillingAddFunds_NamesTheCommandOnEveryRequest(t *testing.T) {
 			t.Errorf("expected a request to %s", path)
 			continue
 		}
-		if got != "billing add-funds" {
-			t.Errorf("X-CIO-Command on %s: got %q, want %q", path, got, "billing add-funds")
+		if got != "billing buy-credits" {
+			t.Errorf("X-CIO-Command on %s: got %q, want %q", path, got, "billing buy-credits")
 		}
 	}
 }
 
-func TestBillingAddFunds_RefusesOtherPlans(t *testing.T) {
+// Skills and scripts written before the rename still run add-funds.
+func TestBillingBuyCredits_OldNameStillWorks(t *testing.T) {
+	setupBuyCredits(t)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+
+	stdout, stderr, err := executeCommand("billing", "add-funds", "--api-url", server.URL, "--jq", ".url", "-r")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
+	}
+	if server.mints != 1 {
+		t.Errorf("expected one link minted, got %d", server.mints)
+	}
+	if !strings.Contains(stdout, "token=handoff-abc") {
+		t.Errorf("expected the sign-in link on stdout, got %q", stdout)
+	}
+	if got := server.commands["/v1/login_cli/link"]; got != "billing buy-credits" {
+		t.Errorf("X-CIO-Command: got %q, want %q", got, "billing buy-credits")
+	}
+}
+
+func TestBillingBuyCredits_RefusesOtherPlans(t *testing.T) {
 	cases := map[string]string{
 		"another vendor":         `{"id":1,"billing_vendor":"ordway","sso_setting":"off"}`,
 		"no vendor":              `{"id":1,"sso_setting":"off"}`,
@@ -147,10 +167,10 @@ func TestBillingAddFunds_RefusesOtherPlans(t *testing.T) {
 	}
 	for name, account := range cases {
 		t.Run(name, func(t *testing.T) {
-			setupAddFunds(t)
-			server := newAddFundsServer(t, account, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+			setupBuyCredits(t)
+			server := newBuyCreditsServer(t, account, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-			stdout, _, err := executeCommand("billing", "add-funds", "--api-url", server.URL)
+			stdout, _, err := executeCommand("billing", "buy-credits", "--api-url", server.URL)
 			if err == nil {
 				t.Fatalf("expected an error, got stdout: %s", stdout)
 			}
@@ -167,11 +187,11 @@ func TestBillingAddFunds_RefusesOtherPlans(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_SSOPrintsTheBillingPage(t *testing.T) {
-	setupAddFunds(t)
-	server := newAddFundsServer(t, `{"id":1,"billing_vendor":"modern_stripe","sso_setting":"required"}`, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+func TestBillingBuyCredits_SSOPrintsTheBillingPage(t *testing.T) {
+	setupBuyCredits(t)
+	server := newBuyCreditsServer(t, `{"id":1,"billing_vendor":"modern_stripe","sso_setting":"required"}`, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-	stdout, stderr, err := executeCommand("billing", "add-funds", "--api-url", server.URL)
+	stdout, stderr, err := executeCommand("billing", "buy-credits", "--api-url", server.URL)
 	if err != nil {
 		t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
 	}
@@ -198,11 +218,11 @@ func TestBillingAddFunds_SSOPrintsTheBillingPage(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_DryRunMintsNothing(t *testing.T) {
-	setupAddFunds(t)
-	server := newAddFundsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+func TestBillingBuyCredits_DryRunMintsNothing(t *testing.T) {
+	setupBuyCredits(t)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-	stdout, stderr, err := executeCommand("billing", "add-funds", "--api-url", server.URL, "--dry-run")
+	stdout, stderr, err := executeCommand("billing", "buy-credits", "--api-url", server.URL, "--dry-run")
 	if err != nil {
 		t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
 	}
@@ -234,11 +254,11 @@ func TestBillingAddFunds_DryRunMintsNothing(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_ReadOnlyMintsNothing(t *testing.T) {
-	setupAddFunds(t)
-	server := newAddFundsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+func TestBillingBuyCredits_ReadOnlyMintsNothing(t *testing.T) {
+	setupBuyCredits(t)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-	_, _, err := executeCommand("billing", "add-funds", "--api-url", server.URL, "--read-only")
+	_, _, err := executeCommand("billing", "buy-credits", "--api-url", server.URL, "--read-only")
 	if err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Fatalf("expected a read-only error, got %v", err)
 	}
@@ -247,12 +267,12 @@ func TestBillingAddFunds_ReadOnlyMintsNothing(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_RefusesAnAccessToken(t *testing.T) {
-	setupAddFunds(t)
+func TestBillingBuyCredits_RefusesAnAccessToken(t *testing.T) {
+	setupBuyCredits(t)
 	t.Setenv("CIO_ACCESS_TOKEN", "jwt-from-elsewhere")
-	server := newAddFundsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-	_, _, err := executeCommand("billing", "add-funds", "--api-url", server.URL)
+	_, _, err := executeCommand("billing", "buy-credits", "--api-url", server.URL)
 	if err == nil || !strings.Contains(err.Error(), "CIO_ACCESS_TOKEN") {
 		t.Fatalf("expected an error naming CIO_ACCESS_TOKEN, got %v", err)
 	}
@@ -261,12 +281,12 @@ func TestBillingAddFunds_RefusesAnAccessToken(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_RequiresAToken(t *testing.T) {
-	setupAddFunds(t)
+func TestBillingBuyCredits_RequiresAToken(t *testing.T) {
+	setupBuyCredits(t)
 	t.Setenv("CIO_TOKEN", "")
-	server := newAddFundsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
+	server := newBuyCreditsServer(t, flexAccount, http.StatusOK, `{"handoff_token":"handoff-abc","expires_in":60}`)
 
-	_, _, err := executeCommand("billing", "add-funds", "--api-url", server.URL)
+	_, _, err := executeCommand("billing", "buy-credits", "--api-url", server.URL)
 	if err == nil || !strings.Contains(err.Error(), "not authenticated") {
 		t.Fatalf("expected a not-authenticated error, got %v", err)
 	}
@@ -275,21 +295,21 @@ func TestBillingAddFunds_RequiresAToken(t *testing.T) {
 	}
 }
 
-func TestBillingAddFunds_PassesOnTheServerRefusal(t *testing.T) {
+func TestBillingBuyCredits_PassesOnTheServerRefusal(t *testing.T) {
 	cases := map[string]struct {
 		status int
 		detail string
 	}{
-		"no billing permission": {http.StatusForbidden, "Adding funds needs permission to manage billing on this account. Ask an account admin to add funds or grant that permission."},
-		"not on Flex":           {http.StatusBadRequest, "Add funds is only available on the Flex plan."},
+		"no billing permission": {http.StatusForbidden, "Buying credits needs permission to manage billing on this account. Ask an account admin to buy credits or grant that permission."},
+		"not on Flex":           {http.StatusBadRequest, "Buy credits is only available on the Flex plan."},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			setupAddFunds(t)
+			setupBuyCredits(t)
 			refusal, _ := json.Marshal(map[string]any{"errors": []map[string]any{{"detail": tc.detail, "status": tc.status}}})
-			server := newAddFundsServer(t, flexAccount, tc.status, string(refusal))
+			server := newBuyCreditsServer(t, flexAccount, tc.status, string(refusal))
 
-			stdout, _, err := executeCommand("billing", "add-funds", "--api-url", server.URL)
+			stdout, _, err := executeCommand("billing", "buy-credits", "--api-url", server.URL)
 			if err == nil {
 				t.Fatalf("expected an error, got stdout: %s", stdout)
 			}
@@ -300,5 +320,13 @@ func TestBillingAddFunds_PassesOnTheServerRefusal(t *testing.T) {
 				t.Errorf("expected no stdout, got %q", stdout)
 			}
 		})
+	}
+}
+
+func TestBilling_ListedInHelp(t *testing.T) {
+	// Inspect the command instead of running --help, which mutates shared
+	// command state on the global rootCmd.
+	if !billingCmd.IsAvailableCommand() {
+		t.Errorf("expected billing to be listed in 'cio --help'")
 	}
 }

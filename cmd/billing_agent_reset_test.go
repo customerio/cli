@@ -62,7 +62,7 @@ func assertAgentResetLink(t *testing.T, stdout, stderr string) {
 }
 
 func TestBillingAgentReset_PrintsTheAddOnsPage(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, flexAccount, billingEditor, 0, "", "")
 
 	stdout, stderr, err := executeCommand("billing", "agent-reset", "--api-url", server.URL)
@@ -73,7 +73,7 @@ func TestBillingAgentReset_PrintsTheAddOnsPage(t *testing.T) {
 }
 
 func TestBillingAgentReset_JQReadsTheURL(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, flexAccount, billingEditor, 0, "", "")
 
 	stdout, stderr, err := executeCommand("billing", "agent-reset", "--api-url", server.URL, "--jq", ".url", "-r")
@@ -86,7 +86,7 @@ func TestBillingAgentReset_JQReadsTheURL(t *testing.T) {
 }
 
 func TestBillingAgentReset_WithoutBillingEditAsksForAnAdmin(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, flexAccount, `{"id":7,"account_permissions":["account/billing/view"]}`, 0, "", "")
 
 	var stdout string
@@ -106,7 +106,7 @@ func TestBillingAgentReset_WithoutBillingEditAsksForAnAdmin(t *testing.T) {
 }
 
 func TestBillingAgentReset_NoUserStillPrintsTheLink(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, flexAccount, "null", 0, "", "")
 
 	stdout, stderr, err := executeCommand("billing", "agent-reset", "--api-url", server.URL)
@@ -117,7 +117,7 @@ func TestBillingAgentReset_NoUserStillPrintsTheLink(t *testing.T) {
 }
 
 func TestBillingAgentReset_RefusesOtherPlans(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, `{"id":1,"billing_vendor":"ordway"}`, billingEditor, 0, "", "")
 
 	var stdout string
@@ -137,7 +137,7 @@ func TestBillingAgentReset_RefusesOtherPlans(t *testing.T) {
 }
 
 func TestBillingAgentReset_PassesOnTheServerRefusal(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, "", "", http.StatusForbidden, `{"errors":[{"detail":"nope"}]}`, "")
 
 	var stdout, stderr string
@@ -157,7 +157,7 @@ func TestBillingAgentReset_PassesOnTheServerRefusal(t *testing.T) {
 }
 
 func TestBillingAgentReset_WorksUnderReadOnly(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, flexAccount, billingEditor, 0, "", "")
 
 	stdout, stderr, err := executeCommand("billing", "agent-reset", "--api-url", server.URL, "--read-only")
@@ -172,7 +172,7 @@ func agentUsageRemaining(remaining int) string {
 }
 
 func TestBillingAgentReset_RefusesBelowTheSmallestRefill(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	// 2,000 credits used is 2 points, under the server's 3 point minimum.
 	server := newAgentResetServer(t, flexAccount, billingEditor, 0, "", agentUsageRemaining(98000))
 
@@ -193,7 +193,7 @@ func TestBillingAgentReset_RefusesBelowTheSmallestRefill(t *testing.T) {
 }
 
 func TestBillingAgentReset_OffersAtTheSmallestRefill(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	// 2,001 credits used rounds up to 3 points.
 	server := newAgentResetServer(t, flexAccount, billingEditor, 0, "", agentUsageRemaining(97999))
 
@@ -205,7 +205,7 @@ func TestBillingAgentReset_OffersAtTheSmallestRefill(t *testing.T) {
 }
 
 func TestBillingAgentReset_NoAgentMeterIsNotAvailable(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, flexAccount, billingEditor, 0, "", `{"meters":{}}`)
 
 	var stdout, stderr string
@@ -225,7 +225,7 @@ func TestBillingAgentReset_NoAgentMeterIsNotAvailable(t *testing.T) {
 }
 
 func TestBillingAgentReset_ExpiredGrantReadsAsFullyUsed(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := newAgentResetServer(t, flexAccount, billingEditor, 0, "", `{"meters":{"agent_usage":{"grant_total":0,"grant_used":0,"grant_remaining":0}}}`)
 
 	stdout, stderr, err := executeCommand("billing", "agent-reset", "--api-url", server.URL)
@@ -236,7 +236,7 @@ func TestBillingAgentReset_ExpiredGrantReadsAsFullyUsed(t *testing.T) {
 }
 
 func TestBillingAgentReset_WalletForbiddenAsksForAccess(t *testing.T) {
-	setupAddFunds(t)
+	setupBuyCredits(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/service_accounts/oauth/token":

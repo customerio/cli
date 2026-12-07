@@ -263,6 +263,34 @@ cio api /v1/environments/{environment_id}/campaigns \
   --json '{"campaign": {"name": "Welcome Flow", "type": "none"}}'
 ```
 
+### Billing status (Flex)
+
+```bash
+# Balance, spend, free grants, forecasts and plan limits
+cio billing status
+
+# Just the warnings
+cio billing status --jq .warnings
+```
+
+Forecasts use the average daily usage so far this billing period. The command
+works on Flex accounts only, for a login that can read billing.
+
+### Buying credits (Flex)
+
+```bash
+# Print a one-time sign-in link that opens Buy credits (valid for 60 seconds)
+cio billing buy-credits
+
+# Just the link
+cio billing buy-credits --jq .url -r
+```
+
+Payment happens on the billing page the link opens. The command works on Flex
+accounts only, and the person who created the token needs permission to manage
+billing. On an account that requires SSO it prints the billing page URL with
+`"sign_in_required": true`, for the person to sign in with SSO there.
+
 ### Pagination
 
 ```bash
