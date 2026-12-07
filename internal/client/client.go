@@ -786,7 +786,7 @@ type LoginCLILinkResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-// LoginCLILinkDestinationAddFunds lands the signed-in browser on Add funds.
+// LoginCLILinkDestinationAddFunds lands the signed-in browser on Buy credits.
 const LoginCLILinkDestinationAddFunds = "add_funds"
 
 // MintLoginCLILink asks the backend for a short-lived JWT that the user can

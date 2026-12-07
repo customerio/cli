@@ -14,11 +14,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var billingAddFundsCmd = &cobra.Command{
-	Use:   "add-funds",
-	Short: "Print a sign-in link that opens Add funds",
+var billingBuyCreditsCmd = &cobra.Command{
+	Use:     "buy-credits",
+	Aliases: []string{"add-funds"},
+	Short:   "Print a sign-in link that opens Buy credits",
 	Long: `Print a one-time link that signs the browser in to Customer.io and opens
-Add funds on the billing page. The CLI never charges anything: the person
+Buy credits on the billing page. The CLI never charges anything: the person
 picks an amount and pays on that page.
 
 The link is valid for 60 seconds and works once. If it expires, run the
@@ -36,24 +37,24 @@ Output:
   {"status":"ok","url":"https://fly.customer.io/settings/billing/...","sign_in_required":true}
 
 Examples:
-  cio billing add-funds
-  cio billing add-funds --jq .url -r`,
+  cio billing buy-credits
+  cio billing buy-credits --jq .url -r`,
 	Args: cobra.NoArgs,
-	RunE: runBillingAddFunds,
+	RunE: runBillingBuyCredits,
 }
 
 func init() {
-	billingCmd.AddCommand(billingAddFundsCmd)
+	billingCmd.AddCommand(billingBuyCreditsCmd)
 }
 
 // flexBillingVendor is the billing_vendor the account read reports for Flex.
 const flexBillingVendor = "modern_stripe"
 
-// addFundsPagePath is the billing page with Add funds open, where an add_funds
+// buyCreditsPagePath is the billing page with Buy credits open, where an add_funds
 // sign-in link lands. from=cli reports the purchase as one started from the CLI.
-const addFundsPagePath = "/settings/billing/your-plan?purchaseModal=account-funds&from=cli"
+const buyCreditsPagePath = "/settings/billing/your-plan?purchaseModal=account-funds&from=cli"
 
-func runBillingAddFunds(cmd *cobra.Command, args []string) error {
+func runBillingBuyCredits(cmd *cobra.Command, args []string) error {
 	c := clientFromCmd(cmd)
 	if c == nil {
 		return errNoClient(cmd)
@@ -62,7 +63,7 @@ func runBillingAddFunds(cmd *cobra.Command, args []string) error {
 	// The link is minted outside the client's request path, which is where
 	// --read-only is otherwise enforced, and the session it opens can spend.
 	if c.ReadOnly() {
-		err := fmt.Errorf("read-only mode: add-funds creates a sign-in link (use without --read-only to allow it)")
+		err := fmt.Errorf("read-only mode: buy-credits creates a sign-in link (use without --read-only to allow it)")
 		output.PrintError(output.CodeValidationError, err.Error(), nil)
 		return err
 	}
@@ -70,7 +71,7 @@ func runBillingAddFunds(cmd *cobra.Command, args []string) error {
 	// Only a service account token can mint a link, and a pre-exchanged access
 	// token may belong to a different account than the one it would mint for.
 	if client.ResolveAccessToken() != "" {
-		err := fmt.Errorf("add-funds can't run with CIO_ACCESS_TOKEN set: the sign-in link needs a service account token")
+		err := fmt.Errorf("buy-credits can't run with CIO_ACCESS_TOKEN set: the sign-in link needs a service account token")
 		output.PrintError(output.CodeAuthError, err.Error(), map[string]any{
 			"hint": "Unset CIO_ACCESS_TOKEN and sign in with 'cio auth login', or set CIO_TOKEN to a service account token.",
 		})
@@ -99,9 +100,9 @@ func runBillingAddFunds(cmd *cobra.Command, args []string) error {
 	}
 
 	if resp.Account.BillingVendor != flexBillingVendor {
-		err := fmt.Errorf("add funds is only available on the Flex plan")
+		err := fmt.Errorf("buy credits is only available on the Flex plan")
 		output.PrintError(output.CodeValidationError, err.Error(), map[string]any{
-			"hint": "This account isn't on Flex, so it has no balance to add funds to. Its plan is under Settings → Billing in Customer.io.",
+			"hint": "This account isn't on Flex, so it has no balance to buy credits for. Its plan is under Settings → Billing in Customer.io.",
 		})
 		return err
 	}
@@ -109,7 +110,7 @@ func runBillingAddFunds(cmd *cobra.Command, args []string) error {
 	// The sign-in link refuses an account that requires SSO, so send the
 	// person to the page itself to sign in there.
 	if resp.Account.SSOSetting == "required" {
-		pageURL := resolveUIBase(c.BaseURL()) + addFundsPagePath
+		pageURL := resolveUIBase(c.BaseURL()) + buyCreditsPagePath
 		if GetDryRun(cmd) {
 			return output.FprintJSON(cmd.OutOrStdout(), map[string]any{
 				"dry_run":          true,
@@ -117,10 +118,10 @@ func runBillingAddFunds(cmd *cobra.Command, args []string) error {
 				"sign_in_required": true,
 			})
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "This account signs in with SSO, so the CLI can't sign you in. Open this URL in your browser and sign in with SSO to add funds:\n\n    %s\n\n", pageURL)
-		return printAddFundsResult(cmd, map[string]any{
+		fmt.Fprintf(cmd.ErrOrStderr(), "This account signs in with SSO, so the CLI can't sign you in. Open this URL in your browser and sign in with SSO to buy credits:\n\n    %s\n\n", pageURL)
+		return printBuyCreditsResult(cmd, map[string]any{
 			"status":           "ok",
-			"message":          "Open the URL in your browser and sign in with SSO to add funds.",
+			"message":          "Open the URL in your browser and sign in with SSO to buy credits.",
 			"url":              pageURL,
 			"sign_in_required": true,
 		})
@@ -143,28 +144,28 @@ func runBillingAddFunds(cmd *cobra.Command, args []string) error {
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 	link, err := client.MintLoginCLILink(cmd.Context(), c.BaseURL(), saToken, client.LoginCLILinkDestinationAddFunds, timeout)
 	if err != nil {
-		return handleAddFundsError(err)
+		return handleBuyCreditsError(err)
 	}
 
 	linkURL := resolveCLILoginURL(c.BaseURL()) + "?token=" + url.QueryEscape(link.HandoffToken)
 
-	fmt.Fprintf(cmd.ErrOrStderr(), "Open this URL in your browser to add funds to your Customer.io account:\n\n    %s\n\n", linkURL)
-	fmt.Fprintf(cmd.ErrOrStderr(), "This link is valid for %d seconds and works once. If it expires, run 'cio billing add-funds' again.\n", link.ExpiresIn)
+	fmt.Fprintf(cmd.ErrOrStderr(), "Open this URL in your browser to buy credits for your Customer.io account:\n\n    %s\n\n", linkURL)
+	fmt.Fprintf(cmd.ErrOrStderr(), "This link is valid for %d seconds and works once. If it expires, run 'cio billing buy-credits' again.\n", link.ExpiresIn)
 
-	return printAddFundsResult(cmd, map[string]any{
+	return printBuyCreditsResult(cmd, map[string]any{
 		"status":     "ok",
-		"message":    "Open the URL in your browser to add funds.",
+		"message":    "Open the URL in your browser to buy credits.",
 		"url":        linkURL,
 		"expires_in": link.ExpiresIn,
 	})
 }
 
-func printAddFundsResult(cmd *cobra.Command, result map[string]any) error {
+func printBuyCreditsResult(cmd *cobra.Command, result map[string]any) error {
 	data, _ := json.Marshal(result)
 	return output.FprintProcess(cmd.OutOrStdout(), json.RawMessage(data), GetJQFlag(cmd), GetRawFlag(cmd))
 }
 
-func handleAddFundsError(err error) error {
+func handleBuyCreditsError(err error) error {
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusForbidden) {
 		if _, detail := apiErrorDetail(apiErr.Body); detail != "" {

@@ -96,8 +96,8 @@ func TestAPIErrorDetail(t *testing.T) {
 		},
 		{
 			desc:       "given a numeric code and a detail, apiErrorDetail should return the detail without a code",
-			body:       `{"errors":[{"code":400,"detail":"Add funds is only available on the Flex plan."}]}`,
-			wantDetail: "Add funds is only available on the Flex plan.",
+			body:       `{"errors":[{"code":400,"detail":"Buy credits is only available on the Flex plan."}]}`,
+			wantDetail: "Buy credits is only available on the Flex plan.",
 		},
 		{
 			desc: "given a non-JSON body, apiErrorDetail should return nothing",

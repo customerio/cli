@@ -170,7 +170,7 @@ func TestFundsWarning_WarnsAfterEachMeteredSend(t *testing.T) {
 			if got := strings.Count(stderr, `"code":"FUNDS_LOW"`); got != 1 {
 				t.Fatalf("expected one FUNDS_LOW warning, got %d in %q", got, stderr)
 			}
-			if !strings.Contains(stderr, `"warning":true`) || !strings.Contains(stderr, "Funds run out around") {
+			if !strings.Contains(stderr, `"warning":true`) || !strings.Contains(stderr, "Credits run out around") {
 				t.Errorf("expected the forecast's warning, got %q", stderr)
 			}
 		})
