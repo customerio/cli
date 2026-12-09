@@ -467,7 +467,11 @@ var authSignupCmd = &cobra.Command{
 	Long: `Create a new Customer.io account from the command line.
 
 Step 1: 'cio auth signup start' sends a verification code to your email.
-Step 2: 'cio auth signup verify' confirms the code and creates your account.`,
+Step 2: 'cio auth signup verify' confirms the code and creates your account.
+
+If your company already has a Customer.io account, verify creates nothing
+and offers a choice: 'cio auth signup join' asks to join your team's
+account, and verify with the offer's signup_token creates a new account.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return cmd.Help()
 	},
@@ -504,7 +508,12 @@ data_center is required and is "us" or "eu". It can't be changed once the
 account exists.
 
 On success, your credentials are saved automatically and you're ready
-to use the CLI.`,
+to use the CLI.
+
+If your company already has a Customer.io account, no account is created.
+The response has join_available, a message, and two ready-to-run choices:
+request_access ('cio auth signup join') and create_new_account (verify
+again with signup_token in place of code).`,
 	Args: cobra.NoArgs,
 	RunE: runAuthSignupVerify,
 }
@@ -526,6 +535,7 @@ func runAuthSignupVerify(cmd *cobra.Command, args []string) error {
 		output.PrintError(output.CodeValidationError, err.Error(), nil)
 		return err
 	}
+	body = withOfferJoin(body)
 
 	baseURL := resolveSignupBaseURL(cmd)
 	timeout, _ := cmd.Flags().GetDuration("timeout")
@@ -556,6 +566,12 @@ func runAuthSignupVerify(cmd *cobra.Command, args []string) error {
 	result, err := client.PostAnonymous(cmd.Context(), baseURL, "/v1/account_signup/code", body, timeout)
 	if err != nil {
 		return handleWriteError(cmd, "POST", err)
+	}
+	if offer, ok := parseJoinOffer(result); ok {
+		result, err = resolveJoinOffer(cmd, baseURL, timeout, body, offer)
+		if err != nil || result == nil {
+			return err
+		}
 	}
 
 	// Persist the bootstrap token so subsequent cio calls are authenticated.
@@ -884,6 +900,7 @@ func init() {
 
 	authSignupCmd.AddCommand(authSignupStartCmd)
 	authSignupCmd.AddCommand(authSignupVerifyCmd)
+	authSignupCmd.AddCommand(authSignupJoinCmd)
 
 	authCmd.AddCommand(authLoginCmd)
 	authCmd.AddCommand(authLogoutCmd)

@@ -259,6 +259,7 @@ func isAuthCommand(cmd *cobra.Command) bool {
 		"cio auth signup",
 		"cio auth signup start",
 		"cio auth signup verify",
+		"cio auth signup join",
 		"cio profile",
 		"cio profile list",
 		"cio profile use",
@@ -414,6 +415,9 @@ func Execute() {
 func exitStatus(err error) int {
 	if code := output.PrintedExitCode(); code != 0 {
 		return code
+	}
+	if printTokenExchangeError(err) {
+		return output.PrintedExitCode()
 	}
 	return output.PrintError(output.CodeGeneralError, err.Error(), nil)
 }

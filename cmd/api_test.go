@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1326,6 +1328,42 @@ func TestAPI_TokenExchangeFailureIsNotOutcomeUnknown(t *testing.T) {
 	}
 	if strings.Contains(stderr, "WRITE_OUTCOME_UNKNOWN") {
 		t.Errorf("a write that was never sent must not warn, got %q", stderr)
+	}
+}
+
+// An expired or revoked login fails once, as an auth error that names the
+// login command, and a re-run does not ask the token endpoint again.
+func TestAPI_RejectedLoginSaysToSignInAgain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CIO_TOKEN", "sa_live_expired")
+	t.Setenv("CIO_ACCESS_TOKEN", "")
+	var exchanges, requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/service_accounts/oauth/token" {
+			exchanges.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"invalid_client"}`)
+			return
+		}
+		requests.Add(1)
+	}))
+	defer server.Close()
+
+	for range 3 {
+		_, _, err := executeCommand("api", "/v1/accounts/current", "--api-url", server.URL, "--no-preflight")
+		var rejected *client.CredentialRejectedError
+		if !errors.As(err, &rejected) {
+			t.Fatalf("err = %v, want CredentialRejectedError", err)
+		}
+		if !strings.Contains(err.Error(), "cio auth login") {
+			t.Errorf("err = %q, want it to name 'cio auth login'", err)
+		}
+	}
+	if got := exchanges.Load(); got != 1 {
+		t.Errorf("token exchanges across 3 runs = %d, want 1", got)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("API requests = %d, want 0", got)
 	}
 }
 

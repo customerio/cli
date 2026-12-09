@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/customerio/cli/internal/client"
 	"github.com/customerio/cli/internal/output"
@@ -142,8 +145,52 @@ func errNoClient(cmd *cobra.Command) error {
 	return err
 }
 
+// printTokenExchangeError prints a token exchange failure that retrying the
+// command will not fix — a refused credential or a rate-limited client — and
+// reports whether err was one. Both name what to do instead of retrying, since
+// callers that re-run the CLI on failure would otherwise hammer the token
+// endpoint.
+func printTokenExchangeError(err error) bool {
+	var rejected *client.CredentialRejectedError
+	if errors.As(err, &rejected) {
+		details := map[string]any{
+			"hint": "Run 'cio auth login' to sign in again, then retry. Retrying with the same token will keep failing.",
+		}
+		if rejected.StatusCode != 0 {
+			details["status_code"] = rejected.StatusCode
+		}
+		if !rejected.Until.IsZero() {
+			details["retry_not_before"] = rejected.Until.UTC().Format(time.RFC3339)
+		}
+		if os.Getenv("CIO_TOKEN") != "" {
+			details["hint"] = "The token in CIO_TOKEN was rejected. Replace it with a current service account token, or unset CIO_TOKEN and run 'cio auth login'."
+		}
+		output.PrintError(output.CodeAuthError, "Your Customer.io login has expired or was revoked. Run 'cio auth login' to sign in again.", details)
+		return true
+	}
+	var busy *client.TokenEndpointBusyError
+	if errors.As(err, &busy) {
+		details := map[string]any{
+			"status_code": busy.StatusCode,
+			"hint":        "Wait before running the command again; do not retry in a loop.",
+		}
+		if busy.Attempts > 0 {
+			details["attempts"] = busy.Attempts
+		}
+		if busy.RetryAfter > 0 {
+			details["retry_after_seconds"] = int(busy.RetryAfter.Round(time.Second) / time.Second)
+		}
+		output.PrintError(output.CodeAPIError, "Could not sign in: "+busy.Error(), details)
+		return true
+	}
+	return false
+}
+
 // handleAPIError maps API errors to structured CLI errors.
 func handleAPIError(err error) error {
+	if printTokenExchangeError(err) {
+		return err
+	}
 	if njErr, ok := err.(*client.NonJSONResponseError); ok {
 		output.PrintError(output.CodeAPIError, njErr.Error(), map[string]any{
 			"status_code":  njErr.StatusCode,
