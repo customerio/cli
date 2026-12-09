@@ -121,6 +121,13 @@ type Client struct {
 	scopes               []string
 	httpClient           *http.Client
 	retry                RetryConfig
+	// exchangeErr holds a token exchange failure that asking again in this
+	// run would only repeat: a refused credential, or an endpoint that stayed
+	// rate limited through every retry.
+	exchangeErr error
+	// refreshedAfter401 limits a run to one token refresh triggered by a 401,
+	// so a credential the API keeps refusing can't start a refresh storm.
+	refreshedAfter401 bool
 }
 
 // New creates a new Customer.io API client from the given config.
@@ -205,6 +212,9 @@ func (c *Client) EnsureAccessToken(ctx context.Context) (string, error) {
 	if c.serviceAccountToken == "" {
 		return "", runreport.WithReason(fmt.Errorf("no service account token configured"), "auth")
 	}
+	if c.exchangeErr != nil {
+		return "", c.exchangeErr
+	}
 
 	envToken := c.serviceAccountToken == os.Getenv("CIO_TOKEN")
 	cachePath, unlock := c.lockEnvTokenCache(ctx)
@@ -227,11 +237,25 @@ func (c *Client) EnsureAccessToken(ctx context.Context) (string, error) {
 		return cached, nil
 	}
 
+	// An earlier run found this credential refused, or was told to wait:
+	// fail here rather than ask the token endpoint again.
+	backoffPath := authBackoffPath(c.serviceAccountToken, c.baseURL)
+	if err := checkAuthBackoff(backoffPath, time.Now()); err != nil {
+		c.exchangeErr = runreport.WithReason(fmt.Errorf("%w: %w", errTokenExchange, err), exchangeFailureReason(err))
+		return "", c.exchangeErr
+	}
+
 	// Exchange sa_live_ credential for a JWT.
 	token, expiresIn, err := c.exchangeToken(ctx)
 	if err != nil {
-		return "", runreport.WithReason(fmt.Errorf("%w: %w", errTokenExchange, err), exchangeFailureReason(err))
+		wrapped := runreport.WithReason(fmt.Errorf("%w: %w", errTokenExchange, err), exchangeFailureReason(err))
+		if isTerminalExchangeError(err) && ctx.Err() == nil {
+			c.exchangeErr = wrapped
+			recordAuthBackoff(backoffPath, err, time.Now())
+		}
+		return "", wrapped
 	}
+	clearAuthBackoff(backoffPath)
 
 	c.accessToken = token
 	c.rejectedAccessToken = ""
@@ -266,7 +290,15 @@ func (c *Client) clearAccessToken() {
 
 // exchangeToken performs the OAuth 2.0 client credentials grant.
 func (c *Client) exchangeToken(ctx context.Context) (accessToken string, expiresIn int, err error) {
-	return exchangeTokenAt(ctx, c.httpClient, c.baseURL, c.serviceAccountToken, c.readOnly, c.scopes)
+	return exchangeTokenWithRetry(ctx, c.httpClient, c.baseURL, c.serviceAccountToken, c.readOnly, c.scopes, c.retry)
+}
+
+// isTerminalExchangeError reports whether asking the token endpoint again in
+// this run would only repeat the failure.
+func isTerminalExchangeError(err error) bool {
+	var rejected *CredentialRejectedError
+	var busy *TokenEndpointBusyError
+	return errors.As(err, &rejected) || errors.As(err, &busy)
 }
 
 // exchangeTokenAt performs the OAuth exchange against a specific base URL.
@@ -310,10 +342,14 @@ func exchangeTokenAt(ctx context.Context, httpClient *http.Client, baseURL, saTo
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", 0, &APIError{
+		apiErr := &APIError{
 			StatusCode: resp.StatusCode,
 			Body:       body,
 		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			apiErr.RetryAfter = ParseRetryAfter(resp.Header.Get("Retry-After"))
+		}
+		return "", 0, apiErr
 	}
 
 	var tokenResp OAuthTokenResponse
@@ -390,7 +426,7 @@ func DiscoverRegion(ctx context.Context, saToken string, tokenBaseURL string) (*
 		exchangeURL = strings.TrimRight(tokenBaseURL, "/")
 	}
 
-	accessToken, expiresIn, err := exchangeTokenAt(ctx, httpClient, exchangeURL, saToken, false, nil)
+	accessToken, expiresIn, err := exchangeTokenWithRetry(ctx, httpClient, exchangeURL, saToken, false, nil, DefaultRetryConfig())
 	if err != nil {
 		return nil, runreport.WithReason(fmt.Errorf("token exchange failed: %w", err), exchangeFailureReason(err))
 	}
@@ -409,6 +445,9 @@ func DiscoverRegion(ctx context.Context, saToken string, tokenBaseURL string) (*
 		// In test mode, keep using the test server URL.
 		baseURL = exchangeURL
 	}
+	// Signing in again with this credential lifts any wait an earlier run
+	// recorded for it.
+	clearAuthBackoff(authBackoffPath(saToken, baseURL))
 
 	return &DiscoverRegionResult{
 		Region:      region,
@@ -548,11 +587,20 @@ func (c *Client) DoWithBody(ctx context.Context, method, path string, params map
 
 		// If we get a 401, the token may have expired between our check
 		// and the request (race condition or clock skew). Clear it and
-		// retry once with a fresh token.
-		if apiErr.StatusCode == http.StatusUnauthorized && c.serviceAccountToken != "" {
+		// retry once with a fresh token — once per run, not once per
+		// request, so an API that keeps refusing us can't drive a storm of
+		// token exchanges.
+		if apiErr.StatusCode == http.StatusUnauthorized && c.serviceAccountToken != "" && !c.refreshedAfter401 {
+			c.refreshedAfter401 = true
 			c.clearAccessToken()
 			freshToken, tokenErr := c.EnsureAccessToken(ctx)
 			if tokenErr != nil {
+				var rejected *CredentialRejectedError
+				if errors.As(tokenErr, &rejected) {
+					// The credential itself is dead; say so rather than
+					// reporting the API's 401.
+					return nil, tokenErr
+				}
 				return nil, err // return original 401 error
 			}
 			accessToken = freshToken
@@ -606,6 +654,14 @@ func exchangeFailureReason(err error) string {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		return "network"
+	}
+	var rejected *CredentialRejectedError
+	if errors.As(err, &rejected) {
+		return "auth"
+	}
+	var busy *TokenEndpointBusyError
+	if errors.As(err, &busy) {
+		return "http_error"
 	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode >= http.StatusInternalServerError) {
@@ -709,6 +765,7 @@ func (c *Client) ServiceAccountToken() string {
 // new token. Used by the sandbox→live self-heal after promoting the token.
 func (c *Client) SetServiceAccountToken(token string) {
 	c.serviceAccountToken = token
+	c.exchangeErr = nil
 	c.clearAccessToken()
 }
 
@@ -732,17 +789,32 @@ func (c *Client) ReadOnly() bool {
 // agentic signup flow). Returns the raw response body on 2xx, or *APIError
 // for 4xx/5xx.
 func PostAnonymous(ctx context.Context, baseURL, path string, body json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
+	return doAnonymous(ctx, http.MethodPost, baseURL, path, body, timeout)
+}
+
+// GetAnonymous is PostAnonymous for a GET with no body.
+func GetAnonymous(ctx context.Context, baseURL, path string, timeout time.Duration) (json.RawMessage, error) {
+	return doAnonymous(ctx, http.MethodGet, baseURL, path, nil, timeout)
+}
+
+func doAnonymous(ctx context.Context, method, baseURL, path string, body json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
 	httpClient := &http.Client{Timeout: timeout}
 
 	u := strings.TrimRight(baseURL, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
+	var reqBody io.Reader
+	if body != nil {
+		reqBody = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/json")
 	setStandardHeaders(req)
 
