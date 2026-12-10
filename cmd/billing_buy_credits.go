@@ -167,7 +167,7 @@ func printBuyCreditsResult(cmd *cobra.Command, result map[string]any) error {
 
 func handleBuyCreditsError(err error) error {
 	var apiErr *client.APIError
-	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusForbidden) {
+	if errors.As(err, &apiErr) && !client.IsAccountAccessLocked(err) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusForbidden) {
 		if _, detail := apiErrorDetail(apiErr.Body); detail != "" {
 			code := output.CodeValidationError
 			if apiErr.StatusCode == http.StatusForbidden {

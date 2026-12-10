@@ -306,6 +306,8 @@ func runBillingStatus(cmd *cobra.Command, args []string) error {
 		raw, err := c.Do(ctx, "GET", path, nil, nil)
 		var apiErr *client.APIError
 		switch {
+		case client.IsAccountAccessLocked(err):
+			return handleBillingStatusError(err)
 		case errors.As(err, &apiErr):
 			// One workspace the login can't read shouldn't cost the rest of
 			// the report, so its segment limit is left unknown.
@@ -361,7 +363,7 @@ var billingStatusAccountPaths = []string{
 // login can't read billing.
 func handleBillingStatusError(err error) error {
 	var apiErr *client.APIError
-	if errors.As(err, &apiErr) {
+	if errors.As(err, &apiErr) && !client.IsAccountAccessLocked(err) {
 		switch apiErr.StatusCode {
 		case http.StatusForbidden:
 			msg := "this login can't read this account's billing and usage"

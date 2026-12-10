@@ -95,10 +95,7 @@ func runPostmasterToolsVerify(cmd *cobra.Command, args []string) error {
 
 	dom, err := resolveDomain(cmd.Context(), c, envID, args[0])
 	if err != nil {
-		output.PrintError(output.CodeValidationError, err.Error(), map[string]any{
-			"argument": "domain",
-		})
-		return err
+		return printResolveDomainError(err)
 	}
 
 	path := fmt.Sprintf("/v1/environments/%s/domains/%s/verify", envID, dom.ID)

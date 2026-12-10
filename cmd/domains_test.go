@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/customerio/cli/internal/output"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -1019,5 +1020,173 @@ func TestDomains_LinkTracking_Verify(t *testing.T) {
 	// Human summary should be on stderr
 	if stderr == "" {
 		t.Error("expected human-readable summary on stderr")
+	}
+}
+
+// Only a domain missing from the list is a bad domain argument; any other lookup
+// failure goes through the shared API error handling so the caller retries instead.
+func TestDomains_LookupFailures(t *testing.T) {
+	commands := [][]string{
+		{"domains", "get"},
+		{"domains", "delete"},
+		{"domains", "configure"},
+		{"domains", "verify"},
+		{"domains", "link_tracking", "configure", "--subdomain", "email"},
+		{"domains", "link_tracking", "verify"},
+		{"domains", "postmaster_tools", "verify"},
+	}
+	cases := []struct {
+		desc         string
+		list         func(w http.ResponseWriter)
+		wantCode     string
+		wantArgument bool
+	}{
+		{
+			desc: "domain not in the list",
+			list: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte(`{"domains":[{"id":"101","domain":"other.com"}]}`))
+			},
+			wantCode:     output.CodeValidationError,
+			wantArgument: true,
+		},
+		{
+			desc: "connection dropped",
+			list: func(w http.ResponseWriter) {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			},
+			wantCode: output.CodeGeneralError,
+		},
+		{
+			desc: "non-JSON response",
+			list: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<html>not the API</html>`))
+			},
+			wantCode: output.CodeAPIError,
+		},
+		{
+			desc: "unparseable domain list",
+			list: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte(`{"domains":"unexpected"}`))
+			},
+			wantCode: output.CodeGeneralError,
+		},
+		{
+			desc:     "empty body",
+			list:     func(w http.ResponseWriter) {},
+			wantCode: output.CodeGeneralError,
+		},
+		{
+			desc: "no domains key",
+			list: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte(`{}`))
+			},
+			wantCode: output.CodeGeneralError,
+		},
+		{
+			desc: "null domains list",
+			list: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte(`{"domains":null}`))
+			},
+			wantCode: output.CodeGeneralError,
+		},
+		{
+			desc: "API error",
+			list: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"errors":[{"detail":"environment not found"}]}`))
+			},
+			wantCode: output.CodeAPIError,
+		},
+	}
+	for _, tc := range cases {
+		for _, command := range commands {
+			t.Run(tc.desc+"/"+strings.Join(command, " "), func(t *testing.T) {
+				_, cleanup := setupDomainTest(t)
+				defer cleanup()
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/v1/service_accounts/oauth/token" {
+						_, _ = w.Write([]byte(`{"access_token":"jwt-test-session","token_type":"Bearer","expires_in":3600}`))
+						return
+					}
+					if r.Method == "GET" && r.URL.Path == "/v1/environments/456/domains" {
+						tc.list(w)
+						return
+					}
+					t.Errorf("unexpected request after a failed lookup: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusTeapot)
+				}))
+				defer server.Close()
+
+				args := append(append([]string{}, command...), "--env-id", "456", "example.com", "--api-url", server.URL)
+				var err error
+				printed := captureStderr(t, func() {
+					_, _, err = executeCommand(args...)
+				})
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				got := decodeCLIError(t, printed)
+				if got.Code != tc.wantCode {
+					t.Errorf("code = %q, want %q\nstderr: %s", got.Code, tc.wantCode, printed)
+				}
+				details, _ := got.Details.(map[string]any)
+				if _, ok := details["argument"]; ok != tc.wantArgument {
+					t.Errorf("argument detail present = %v, want %v\nstderr: %s", ok, tc.wantArgument, printed)
+				}
+			})
+		}
+	}
+}
+
+// A failed token exchange on a domain command prints what any other command prints.
+func TestDomains_LookupTokenExchangeFailure(t *testing.T) {
+	cases := []struct {
+		desc   string
+		status int
+		body   string
+	}{
+		{desc: "invalid scope", status: http.StatusBadRequest, body: `{"error":"invalid_scope"}`},
+		{desc: "forbidden", status: http.StatusForbidden, body: `{"error":"access_denied"}`},
+		{desc: "wrong API URL", status: http.StatusNotFound, body: `not found`},
+	}
+	run := func(t *testing.T, status int, body string, args ...string) output.CLIError {
+		t.Helper()
+		_, cleanup := setupDomainTest(t)
+		defer cleanup()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/service_accounts/oauth/token" {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+				return
+			}
+			t.Errorf("unexpected request after a failed token exchange: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusTeapot)
+		}))
+		defer server.Close()
+		args = append(args, "--env-id", "456", "--api-url", server.URL)
+		printed := captureStderr(t, func() {
+			if _, _, err := executeCommand(args...); err == nil {
+				t.Error("expected an error")
+			}
+		})
+		got := decodeCLIError(t, printed)
+		got.Message = strings.ReplaceAll(got.Message, server.URL, "<server>")
+		return got
+	}
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			want := run(t, tc.status, tc.body, "domains", "list")
+			got := run(t, tc.status, tc.body, "domains", "get", "example.com")
+			if got.Code == output.CodeValidationError {
+				t.Errorf("a failed token exchange is not a bad domain: %+v", got)
+			}
+			if got.Code != want.Code || got.Message != want.Message {
+				t.Errorf("domains get printed %q %q, domains list printed %q %q", got.Code, got.Message, want.Code, want.Message)
+			}
+		})
 	}
 }

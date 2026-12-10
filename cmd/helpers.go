@@ -186,9 +186,30 @@ func printTokenExchangeError(err error) bool {
 	return false
 }
 
+// accountUnderReviewMessage and accountUnderReviewHint describe an account
+// Customer.io has under review: no request works until staff lift the review.
+const (
+	accountUnderReviewMessage = "This Customer.io account is under review, so the CLI can't use it yet."
+	accountUnderReviewHint    = "Retrying or signing in again won't help. Contact Customer.io support; once the review is lifted, run 'cio auth login'."
+)
+
+// printAccountUnderReview prints the API's refusal of an account under review
+// and reports whether err was one.
+func printAccountUnderReview(err error) bool {
+	if !client.IsAccountAccessLocked(err) {
+		return false
+	}
+	output.PrintError(output.CodeAccountUnderReview, accountUnderReviewMessage, map[string]any{
+		"status_code": http.StatusForbidden,
+		"api_code":    "account_access_locked",
+		"hint":        accountUnderReviewHint,
+	})
+	return true
+}
+
 // handleAPIError maps API errors to structured CLI errors.
 func handleAPIError(err error) error {
-	if printTokenExchangeError(err) {
+	if printAccountUnderReview(err) || printTokenExchangeError(err) {
 		return err
 	}
 	if njErr, ok := err.(*client.NonJSONResponseError); ok {

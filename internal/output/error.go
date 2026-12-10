@@ -27,6 +27,8 @@ const (
 	CodeAPIError        = "API_ERROR"
 	// CodeCostConfirmationRequired means a Flex send was held until its cost is approved.
 	CodeCostConfirmationRequired = "COST_CONFIRMATION_REQUIRED"
+	// CodeAccountUnderReview means Customer.io has the account under review and refuses its requests.
+	CodeAccountUnderReview = "ACCOUNT_UNDER_REVIEW"
 )
 
 // ExitCodeForError returns the process exit code for the given error code.
@@ -36,7 +38,7 @@ func ExitCodeForError(code string) int {
 		return ExitValidation
 	case CodeAuthError:
 		return ExitAuth
-	case CodeAuthzError:
+	case CodeAuthzError, CodeAccountUnderReview:
 		return ExitAuthz
 	case CodeAPIError, CodeCostConfirmationRequired:
 		return ExitAPI

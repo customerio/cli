@@ -253,6 +253,9 @@ re-authenticates whichever profile is currently selected (see 'cio profile').`,
 		if err != nil {
 			// Don't persist on failure — a rejected token would pollute
 			// ~/.cio/config.json and break every subsequent command.
+			if printAccountUnderReview(err) {
+				return err
+			}
 			output.PrintError(output.CodeAuthError, fmt.Sprintf("Authentication failed: %s", err.Error()), map[string]any{
 				"hint": "Check that your token is valid, then re-run 'cio auth login'.",
 			})
@@ -401,21 +404,34 @@ Token resolution order:
 			statusResult["base_url"] = c.BaseURL()
 			statusResult["read_only"] = c.ReadOnly()
 			_, err := c.EnsureAccessToken(cmd.Context())
-			if err != nil {
-				statusResult["verified"] = false
-				statusResult["verify_error"] = err.Error()
-			} else {
-				statusResult["verified"] = true
-				if info, err := c.CurrentAccountInfo(cmd.Context()); err == nil {
+			if err == nil {
+				var info *client.AccountInfo
+				if info, err = c.CurrentAccountInfo(cmd.Context()); err == nil {
 					if info.Region != "" {
 						statusResult["region"] = info.Region
 					}
 					if info.AccountID != "" {
 						statusResult["account_id"] = info.AccountID
 					}
-				} else if tokenSource != "config_file" {
-					statusResult["account_info_error"] = err.Error()
+				} else if !client.IsAccountAccessLocked(err) {
+					if tokenSource != "config_file" {
+						statusResult["account_info_error"] = err.Error()
+					}
+					err = nil
 				}
+			}
+			// A cached access token passes the exchange, so the account read can be the first refusal.
+			switch {
+			case client.IsAccountAccessLocked(err):
+				statusResult["verified"] = false
+				statusResult["verify_error"] = accountUnderReviewMessage
+				statusResult["verify_error_code"] = output.CodeAccountUnderReview
+				statusResult["hint"] = accountUnderReviewHint
+			case err != nil:
+				statusResult["verified"] = false
+				statusResult["verify_error"] = err.Error()
+			default:
+				statusResult["verified"] = true
 			}
 		}
 
@@ -510,6 +526,12 @@ account exists.
 On success, your credentials are saved automatically and you're ready
 to use the CLI.
 
+If Customer.io creates the account under review, the response has
+access_locked: true, status "under_review" and next_steps, and no token:
+nothing is saved and signing in is refused until the review is lifted.
+Don't sign up again. After that, sign in to the new account with
+'cio auth login --from-clipboard --wait'.
+
 If your company already has a Customer.io account, no account is created.
 The response has join_available, a message, and two ready-to-run choices:
 request_access ('cio auth signup join') and create_new_account (verify
@@ -574,6 +596,14 @@ func runAuthSignupVerify(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if out, ok := underReviewSignupResult(result, underReviewLoginCommand(cmd)); ok {
+		// As with a join offer, a --jq filter could hide that nothing was saved, so it prints whole.
+		if GetJQFlag(cmd) != "" {
+			printWarning(cmd, "JQ_NOT_APPLIED", "the account was created under review and no credentials were saved, so --jq was not applied and the whole result is printed.")
+		}
+		return output.FprintJSON(cmd.OutOrStdout(), out)
+	}
+
 	// Persist the bootstrap token so subsequent cio calls are authenticated.
 	// The returned service account token is shown once by the server; saving
 	// it here is the agent-friendly default. On save failure we still print
@@ -592,6 +622,48 @@ func runAuthSignupVerify(cmd *cobra.Command, args []string) error {
 		return saveErr
 	}
 	return nil
+}
+
+// signupUnderReviewNextSteps is what verify prints when Customer.io created the
+// account under review: it has no token, so the CLI saves nothing.
+const signupUnderReviewNextSteps = "The account was created and is under review by Customer.io. No credentials were issued or saved, and signing in is refused until the review is lifted. " +
+	"Don't run signup again. Once Customer.io lifts the review, sign in to the new account with '%s' (see 'cio auth login --help'). For help, contact Customer.io support."
+
+// underReviewLoginCommand is the login for the new account, with the --api-url
+// and profile this signup used, so it signs in to the same host and profile.
+func underReviewLoginCommand(cmd *cobra.Command) string {
+	parts := []string{"cio auth login --from-clipboard --wait"}
+	if apiURL, _ := cmd.Flags().GetString("api-url"); apiURL != "" {
+		parts = append(parts, "--api-url", shellQuote(apiURL))
+	}
+	profile, _ := cmd.Flags().GetString("profile")
+	if profile == "" {
+		profile = strings.TrimSpace(os.Getenv("CIO_PROFILE"))
+	}
+	if profile != "" {
+		parts = append(parts, "--profile", shellQuote(profile))
+	}
+	return strings.Join(parts, " ")
+}
+
+// underReviewSignupResult adds status and next_steps to a verify response that
+// has access_locked set, and reports whether it had.
+func underReviewSignupResult(result json.RawMessage, loginCommand string) (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(result, &fields) != nil {
+		return nil, false
+	}
+	var locked bool
+	if json.Unmarshal(fields["access_locked"], &locked) != nil || !locked {
+		return nil, false
+	}
+	fields["status"] = mustJSON("under_review")
+	fields["next_steps"] = mustJSON(fmt.Sprintf(signupUnderReviewNextSteps, loginCommand))
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 // saveSignupCredentials extracts the bootstrap token + account_id from a

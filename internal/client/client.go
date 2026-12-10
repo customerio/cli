@@ -253,6 +253,10 @@ func (c *Client) EnsureAccessToken(ctx context.Context) (string, error) {
 			c.exchangeErr = wrapped
 			recordAuthBackoff(backoffPath, err, time.Now())
 		}
+		// Ask once per run for an account under review; nothing is recorded, so an unlock applies on the next run.
+		if IsAccountAccessLocked(err) {
+			c.exchangeErr = wrapped
+		}
 		return "", wrapped
 	}
 	clearAuthBackoff(backoffPath)
@@ -433,6 +437,9 @@ func DiscoverRegion(ctx context.Context, saToken string, tokenBaseURL string) (*
 
 	// Now discover the account's data center and ID via GET /v1/accounts/current.
 	region, accountID, err := fetchAccountInfo(ctx, httpClient, exchangeURL, accessToken)
+	if IsAccountAccessLocked(err) {
+		return nil, err
+	}
 	if err != nil {
 		// If we can't determine the region, default to US (token exchange succeeded there).
 		// AccountID will be empty — commands requiring it will prompt the user.
@@ -475,7 +482,15 @@ func fetchAccountInfo(ctx context.Context, httpClient *http.Client, baseURL, acc
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", "", runreport.WithHTTPStatus(fmt.Errorf("GET /v1/accounts/current returned %d", resp.StatusCode), resp.StatusCode)
+		statusErr := fmt.Errorf("GET /v1/accounts/current returned %d", resp.StatusCode)
+		// Only a 403 can carry the access lock; its body is small, so read a bounded part.
+		if resp.StatusCode == http.StatusForbidden {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLockBodyBytes))
+			if lock := (&APIError{StatusCode: resp.StatusCode, Body: body}); IsAccountAccessLocked(lock) {
+				statusErr = fmt.Errorf("%w: %w", statusErr, lock)
+			}
+		}
+		return "", "", runreport.WithHTTPStatus(statusErr, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -596,7 +611,7 @@ func (c *Client) DoWithBody(ctx context.Context, method, path string, params map
 			freshToken, tokenErr := c.EnsureAccessToken(ctx)
 			if tokenErr != nil {
 				var rejected *CredentialRejectedError
-				if errors.As(tokenErr, &rejected) {
+				if errors.As(tokenErr, &rejected) || IsAccountAccessLocked(tokenErr) {
 					// The credential itself is dead; say so rather than
 					// reporting the API's 401.
 					return nil, tokenErr
