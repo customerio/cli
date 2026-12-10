@@ -87,6 +87,14 @@ cio auth signup verify --json '{
 `data_center` is `us` or `eu`. AI agents can run this for the user; the full
 flow is in `cio skills read cio/auth.md`.
 
+Customer.io may create a new account under review. Then `verify` returns
+`access_locked: true` and `status: "under_review"` with no token, and saves no
+credentials, so the CLI has no login for the account yet. Once the review is
+lifted, sign in to it with `cio auth login --from-clipboard --wait` (pass
+`--profile <name>` to keep another account's login). An account put under
+review after its login was saved fails each command with `ACCOUNT_UNDER_REVIEW`,
+and `cio auth status` shows it as `verify_error_code`.
+
 ### Login
 
 ```bash

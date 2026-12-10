@@ -96,10 +96,7 @@ func runLinkTrackingConfigure(cmd *cobra.Command, args []string) error {
 
 	dom, err := resolveDomain(cmd.Context(), c, envID, args[0])
 	if err != nil {
-		output.PrintError(output.CodeValidationError, err.Error(), map[string]any{
-			"argument": "domain",
-		})
-		return err
+		return printResolveDomainError(err)
 	}
 
 	subdomain, _ := cmd.Flags().GetString("subdomain")
@@ -164,10 +161,7 @@ func runLinkTrackingVerify(cmd *cobra.Command, args []string) error {
 
 	dom, err := resolveDomain(cmd.Context(), c, envID, args[0])
 	if err != nil {
-		output.PrintError(output.CodeValidationError, err.Error(), map[string]any{
-			"argument": "domain",
-		})
-		return err
+		return printResolveDomainError(err)
 	}
 
 	path := fmt.Sprintf("/v1/environments/%s/domains/%s/check_dns", envID, dom.ID)

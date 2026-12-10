@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -118,6 +119,21 @@ type domainRef struct {
 	Name string
 }
 
+// errDomainNotFound marks a lookup that succeeded but found no matching domain.
+var errDomainNotFound = errors.New("not found")
+
+// printResolveDomainError reports a failed domain lookup: a missing domain as a bad
+// domain argument, anything else as every other command reports it.
+func printResolveDomainError(err error) error {
+	if errors.Is(err, errDomainNotFound) {
+		output.PrintError(output.CodeValidationError, err.Error(), map[string]any{
+			"argument": "domain",
+		})
+		return err
+	}
+	return handleAPIError(err)
+}
+
 // resolveDomain looks up a domain by name or ID and returns both the numeric ID
 // and the domain name. When a numeric ID is passed, the domain name is fetched
 // from the API. When a name is passed, the ID is resolved via the API.
@@ -125,11 +141,11 @@ func resolveDomain(ctx context.Context, c *client.Client, envID, domainArg strin
 	path := fmt.Sprintf("/v1/environments/%s/domains", envID)
 	result, err := c.Do(ctx, "GET", path, nil, nil)
 	if err != nil {
-		return domainRef{}, fmt.Errorf("failed to list domains for lookup: %w", err)
+		return domainRef{}, err
 	}
 
 	var resp struct {
-		Domains []struct {
+		Domains *[]struct {
 			ID     json.Number `json:"id"`
 			Domain string      `json:"domain"`
 		} `json:"domains"`
@@ -137,10 +153,14 @@ func resolveDomain(ctx context.Context, c *client.Client, envID, domainArg strin
 	if err := json.Unmarshal(result, &resp); err != nil {
 		return domainRef{}, fmt.Errorf("failed to parse domains response: %w", err)
 	}
+	// A missing list is a malformed response, not an empty environment.
+	if resp.Domains == nil {
+		return domainRef{}, errors.New("failed to parse domains response: no domains list")
+	}
 
 	isNumeric := validate.ValidateResourceID(domainArg) == nil
 
-	for _, d := range resp.Domains {
+	for _, d := range *resp.Domains {
 		if isNumeric && d.ID.String() == domainArg {
 			return domainRef{ID: d.ID.String(), Name: d.Domain}, nil
 		}
@@ -149,5 +169,5 @@ func resolveDomain(ctx context.Context, c *client.Client, envID, domainArg strin
 		}
 	}
 
-	return domainRef{}, fmt.Errorf("domain %q not found in environment %s", domainArg, envID)
+	return domainRef{}, fmt.Errorf("domain %q %w in environment %s", domainArg, errDomainNotFound, envID)
 }

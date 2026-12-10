@@ -416,7 +416,7 @@ func exitStatus(err error) int {
 	if code := output.PrintedExitCode(); code != 0 {
 		return code
 	}
-	if printTokenExchangeError(err) {
+	if printAccountUnderReview(err) || printTokenExchangeError(err) {
 		return output.PrintedExitCode()
 	}
 	return output.PrintError(output.CodeGeneralError, err.Error(), nil)

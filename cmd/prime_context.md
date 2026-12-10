@@ -28,7 +28,14 @@ ask which data center (US or EU) the account belongs in. Wait for the emailed
 code and never guess one. `verify` saves the credentials, so no login is needed
 afterward. If `verify` returns `join_available`, the user's company already has
 an account and none was created: ask the user whether to request access or
-create a new account, then run the matching choice from the response.
+create a new account, then run the matching choice from the response. If `verify`
+returns `access_locked: true` (`status: "under_review"`), the account exists but
+is under review and no credentials were saved: tell the user, stop, and don't
+sign up again, even when a later `cio auth status` reports no login. Once
+Customer.io lifts the review, run the login below. When `cio auth status` has
+`verify_error_code: "ACCOUNT_UNDER_REVIEW"`, or a command fails with that code,
+the account is under review: tell the user to contact Customer.io support, and
+don't retry or sign in again.
 
 For login, run the waiting login and, in the same message, give the user
 these steps (they may not see the command's output):
