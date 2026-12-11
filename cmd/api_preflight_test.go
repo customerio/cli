@@ -235,6 +235,91 @@ func TestAPIPreflight_NeverOffersARootedWriteForANestedWrite(t *testing.T) {
 	}
 }
 
+// Some nested reads hold data that lives at an unrelated route, where the
+// generic "the parent may already include it" points the wrong way, and a GET
+// of segment members would otherwise be told to retry as a membership write.
+func TestAPIPreflight_NamesTheRealRouteForAKnownMisroute(t *testing.T) {
+	server := newPreflightServer(t)
+	server.setSpec(`{
+		"openapi": "3.1.0",
+		"info": {"title": "Test", "version": "1.0.0"},
+		"paths": {
+			"/v1/environments/{environment_id}/customers": {"get": {"summary": "List customers"}},
+			"/v1/environments/{environment_id}/customers/{customer_id}": {"get": {"summary": "Get customer"}},
+			"/v1/environments/{environment_id}/logs": {"get": {"summary": "List activity logs"}},
+			"/v1/environments/{environment_id}/relationships/objects/related_to/{cio_id}": {"get": {"summary": "Related objects"}},
+			"/v1/environments/{environment_id}/segments/{segment_id}": {"get": {"summary": "Get segment"}},
+			"/v1/environments/{environment_id}/segments/{segment_id}/members": {"put": {"summary": "Update static segment membership"}}
+		}
+	}`)
+	if _, _, err := executeCommand("schema", "--api-url", server.URL); err != nil {
+		t.Fatalf("priming the spec cache via schema: %v", err)
+	}
+	server.forget()
+
+	for path, want := range map[string]string{
+		"/v1/environments/456/customers/abc/activities":      `GET /v1/environments/{environment_id}/logs with --params '{"customer_id":"abc"}'`,
+		"/v1/environments/456/customers/abc/messages":        `GET /v1/environments/{environment_id}/logs with --params '{"customer_id":"abc"}'`,
+		"/v1/environments/456/customers/caf%C3%A9%22/events": `--params '{"customer_id":"café\""}'`,
+		"/v1/environments/456/customers/O%27Connor/events":   `--params '{"customer_id":"O'\''Connor"}'`,
+		"/v1/environments/456/customers/abc/relationships":   "GET /v1/environments/{environment_id}/relationships/objects/related_to/{cio_id}",
+		"/v1/environments/456/segments/61/members":           `GET /v1/environments/{environment_id}/customers with --params '{"filters": "<base64>"}', where <base64> encodes {"and":[{"segment":{"id":61}}]}`,
+		"/v1/environments/456/segments/61/customers":         `GET /v1/environments/{environment_id}/customers with --params`,
+	} {
+		_, _, err := executeCommand("api", path, "--api-url", server.URL)
+		if err == nil {
+			t.Errorf("%s: expected a rejection before sending", path)
+			continue
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error should contain %q, got: %s", path, want, err.Error())
+		}
+		if strings.Contains(err.Error(), "-X PUT") {
+			t.Errorf("%s: a read must not be steered to a write, got: %s", path, err.Error())
+		}
+	}
+	if got := server.requested(); len(got) != 0 {
+		t.Errorf("no API request should have been made, got %v", got)
+	}
+}
+
+// The spec is filtered by plan, so a misroute's real route may be absent for
+// this caller; naming it would send them to another refusal.
+func TestAPIPreflight_KnownMisrouteNeedsTheRealRouteInTheSpec(t *testing.T) {
+	server := newPreflightServer(t)
+	server.setSpec(`{
+		"openapi": "3.1.0",
+		"info": {"title": "Test", "version": "1.0.0"},
+		"paths": {
+			"/v1/environments/{environment_id}/customers/{customer_id}": {"get": {"summary": "Get customer"}},
+			"/v1/environments/{environment_id}/object_attributes/{type_id}/{attribute}": {"get": {"summary": "Get object attribute"}},
+			"/v1/environments/{environment_id}/segments/{segment_id}/members": {"put": {"summary": "Update static segment membership"}}
+		}
+	}`)
+	if _, _, err := executeCommand("schema", "--api-url", server.URL); err != nil {
+		t.Fatalf("priming the spec cache via schema: %v", err)
+	}
+
+	for _, path := range []string{
+		"/v1/environments/456/customers/abc/activities",
+		"/v1/environments/456/segments/61/members",
+		// A placeholder in a deeper template must not pass for the real route.
+		"/v1/environments/456/object_attributes/1/customers/abc/events",
+	} {
+		_, _, err := executeCommand("api", path, "--api-url", server.URL)
+		if err == nil {
+			t.Fatalf("%s: expected a rejection before sending", path)
+		}
+		if strings.Contains(err.Error(), "activity logs") || strings.Contains(err.Error(), "customers with") {
+			t.Errorf("%s: error should not name a route the spec lacks, got: %s", path, err.Error())
+		}
+		// Without the real read, the members PUT must still not be offered.
+		if strings.Contains(err.Error(), "-X PUT") {
+			t.Errorf("%s: a read must not be steered to a write, got: %s", path, err.Error())
+		}
+	}
+}
+
 func TestAPIPreflight_AllowsKnownPaths(t *testing.T) {
 	server := setupPreflightTest(t)
 

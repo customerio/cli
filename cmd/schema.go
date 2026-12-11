@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/customerio/cli/internal/output"
@@ -412,13 +413,29 @@ func buildAPIExample(r *routes.Route) string {
 func suggestRoutes(reg *routes.Registry, resource, method string) []routes.Route {
 	var suggestions []routes.Route
 
-	// Exact resource, fuzzy method.
+	// Exact resource, fuzzy method. Ranked first: the same words in another
+	// order ("emails.create" is create-emails), then the same words after the
+	// route's verb ("metrics" is list-metrics), so the route meant leads a list
+	// that is otherwise alphabetical and cut at five.
 	if rs, ok := reg.ByResource[resource]; ok {
+		guess := methodWords(method)
+		rank := func(r routes.Route) int {
+			words := methodWords(r.Method)
+			switch {
+			case sameWords(words, guess):
+				return 0
+			case len(words) > 1 && sameWords(words[1:], guess):
+				return 1
+			default:
+				return 2
+			}
+		}
 		for _, r := range rs {
-			if strings.Contains(r.Method, method) || strings.Contains(method, r.Method) {
+			if rank(r) < 2 || strings.Contains(r.Method, method) || strings.Contains(method, r.Method) {
 				suggestions = append(suggestions, r)
 			}
 		}
+		slices.SortStableFunc(suggestions, func(a, b routes.Route) int { return rank(a) - rank(b) })
 	}
 
 	// Fuzzy resource.
@@ -436,6 +453,21 @@ func suggestRoutes(reg *routes.Registry, resource, method string) []routes.Route
 		suggestions = suggestions[:5]
 	}
 	return suggestions
+}
+
+// methodWords splits a method name into words: on the "-" the CLI joins them
+// with, the "_" inside a path segment, and the "." a guess borrows from the
+// resource form.
+func methodWords(method string) []string {
+	return strings.FieldsFunc(method, func(r rune) bool { return r == '-' || r == '_' || r == '.' })
+}
+
+func sameWords(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	a, b = slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b))
+	return slices.Equal(a, b)
 }
 
 // schemaDryRun prints the spec download requests that would be made.

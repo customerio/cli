@@ -135,3 +135,33 @@ func TestParseSchemaArgs(t *testing.T) {
 		})
 	}
 }
+
+// A guessed method rarely matches a CLI name letter for letter: agents borrow
+// the resource form's dot and word order, or drop the verb. The route they
+// meant has to lead the list, which is otherwise alphabetical and cut at five.
+func TestSuggestRoutesLeadsWithTheSameWords(t *testing.T) {
+	var rs []routes.Route
+	for _, m := range []string{
+		"create-components", "create-emails", "create-emails-languages", "create-emails-link",
+		"create-emails-publish", "list-action_metrics", "list-channel_metrics", "list-metrics", "update-emails",
+	} {
+		rs = append(rs, routes.Route{Resource: "design_studio", Method: m})
+	}
+	reg := &routes.Registry{Routes: rs, ByResource: map[string][]routes.Route{"design_studio": rs}}
+
+	for guess, want := range map[string]string{
+		"emails.create":   "create-emails",
+		"emails.update":   "update-emails",
+		"metrics":         "list-metrics",
+		"channel.metrics": "list-channel_metrics",
+	} {
+		got := suggestRoutes(reg, "design_studio", guess)
+		if len(got) == 0 || got[0].Method != want {
+			var names []string
+			for _, r := range got {
+				names = append(names, r.Method)
+			}
+			t.Errorf("suggestRoutes(%q) should lead with %q, got %v", guess, want, names)
+		}
+	}
+}
