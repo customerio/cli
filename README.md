@@ -299,6 +299,23 @@ accounts only, and the person who created the token needs permission to manage
 billing. On an account that requires SSO it prints the billing page URL with
 `"sign_in_required": true`, for the person to sign in with SSO there.
 
+### Uploading a file to import
+
+```bash
+# Upload a CSV and print the path an import is created from
+cio imports upload --environment-id 123 --file @people.csv
+
+# Just the path
+cio imports upload --environment-id 123 --file @people.csv --jq .path -r
+```
+
+The command asks Customer.io for a signed upload, sends the file straight to
+the storage bucket that signature names, and prints `{"path": "..."}`. Pass
+that path as `import.path` when you create the import with `cio api`.
+`--environment-id` falls back to `CIO_ENVIRONMENT_ID`, and files can be up to
+25 MB. The upload request carries no Customer.io credentials, follows no
+redirects, and goes only to that bucket.
+
 ### Pagination
 
 ```bash

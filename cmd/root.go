@@ -229,8 +229,11 @@ func init() {
 
 		// Automatic sandbox→live self-heal: if we're on a sandbox token and the
 		// account has gone live, promote it transparently before the command
-		// runs. Best-effort and throttled; never blocks the command.
-		maybePromoteSandboxToken(ctx, c, saToken, readOnly)
+		// runs. Best-effort and throttled; never blocks the command. A dry run
+		// skips it, since it would rewrite the saved token.
+		if !GetDryRun(cmd) {
+			maybePromoteSandboxToken(ctx, c, saToken, readOnly)
+		}
 
 		return nil
 	}

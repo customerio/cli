@@ -68,3 +68,20 @@ func TestPrime_IncludesFlexBilling(t *testing.T) {
 		}
 	}
 }
+
+func TestPrime_IncludesImportUpload(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	stdout, _, err := executeCommand("prime")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{
+		"## Importing a CSV File",
+		"cio imports upload --environment-id 123 --file @people.csv --jq .path -r",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected prime output to contain %q", want)
+		}
+	}
+}
