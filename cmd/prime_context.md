@@ -277,6 +277,25 @@ cio billing buy-credits --jq .url -r
 - It needs a service account token, so it fails when `CIO_ACCESS_TOKEN` is set
   and under `--read-only`.
 
+## Importing a CSV File
+
+A file import needs its CSV uploaded before the import is created.
+`cio imports upload` uploads it and prints `{"path": "..."}`:
+
+```bash
+cio imports upload --environment-id 123 --file @people.csv --jq .path -r
+```
+
+- Pass that `path` unchanged as `import.path` when you create the import with
+  `cio api` (`POST /v1/environments/{environment_id}/imports`). Creating,
+  validating and starting the import all go through `cio api`; check
+  `cio schema imports` for those routes.
+- `--environment-id` falls back to `CIO_ENVIRONMENT_ID`.
+- The file can be up to 25 MB. `--dry-run` prints the sign request and sends
+  nothing.
+- The upload only stores the file. Nothing is imported until the import is
+  created and started.
+
 ## Errors
 
 Errors are structured JSON on stderr:
