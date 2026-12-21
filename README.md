@@ -287,17 +287,18 @@ works on Flex accounts only, for a login that can read billing.
 ### Buying credits (Flex)
 
 ```bash
-# Print a one-time sign-in link that opens Buy credits (valid for 60 seconds)
+# Print a link to a page that buys credits (it can start a payment for 15 minutes)
 cio billing buy-credits
 
 # Just the link
 cio billing buy-credits --jq .url -r
 ```
 
-Payment happens on the billing page the link opens. The command works on Flex
-accounts only, and the person who created the token needs permission to manage
-billing. On an account that requires SSO it prints the billing page URL with
-`"sign_in_required": true`, for the person to sign in with SSO there.
+Payment happens on the page the link opens, with a card the person enters
+there. The link doesn't sign the browser in. It only buys credits, and only for
+this account, which the page names. The command works on Flex accounts only,
+once the account is approved, and the login needs permission to view and manage
+billing.
 
 ### Uploading a file to import
 
