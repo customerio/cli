@@ -6,35 +6,36 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/customerio/cli/internal/client"
 	"github.com/customerio/cli/internal/output"
 	"github.com/customerio/cli/internal/runreport"
+	"github.com/customerio/cli/internal/validate"
 	"github.com/spf13/cobra"
 )
 
 var billingBuyCreditsCmd = &cobra.Command{
 	Use:     "buy-credits",
 	Aliases: []string{"add-funds"},
-	Short:   "Print a sign-in link that opens Buy credits",
-	Long: `Print a one-time link that signs the browser in to Customer.io and opens
-Buy credits on the billing page. The CLI never charges anything: the person
-picks an amount and pays on that page.
+	Short:   "Print a link to a page that buys credits",
+	Long: `Print a link to a Customer.io page where a person buys credits for this
+account with a card they enter there. The CLI never charges anything: the
+person picks an amount and pays on that page.
 
-The link is valid for 60 seconds and works once. If it expires, run the
-command again for a fresh one.
+The link does not sign the browser in. It only buys credits, and only for this
+account, which the page names before the person pays. It never uses a card
+already on the account.
 
-Flex accounts only. The person who created the token needs permission to
-manage billing.
+The link can start a payment for 15 minutes. If it expires, run the command
+again for a fresh one.
 
-An account that requires SSO can't use sign-in links, so the command prints
-the billing page URL instead, with sign_in_required set. The person opens it
-and signs in with SSO there.
+Flex accounts only, once the account is approved. The login needs permission
+to view and manage billing.
 
 Output:
-  {"status":"ok","url":"https://fly.customer.io/cli?token=...","expires_in":60}
-  {"status":"ok","url":"https://fly.customer.io/settings/billing/...","sign_in_required":true}
+  {"status":"ok","message":"...","url":"https://fly.customer.io/cli/buy-credits#...","expires_in":900}
 
 Examples:
   cio billing buy-credits
@@ -50,9 +51,19 @@ func init() {
 // flexBillingVendor is the billing_vendor the account read reports for Flex.
 const flexBillingVendor = "modern_stripe"
 
-// buyCreditsPagePath is the billing page with Buy credits open, where an add_funds
-// sign-in link lands. from=cli reports the purchase as one started from the CLI.
-const buyCreditsPagePath = "/settings/billing/your-plan?purchaseModal=account-funds&from=cli"
+// buyCreditsPagePath is the public page a buy credits link opens. The handoff
+// token follows it in the URL fragment.
+const buyCreditsPagePath = "/cli/buy-credits"
+
+// handoffTokenPattern is the base64url alphabet handoff codes are minted in.
+var handoffTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+
+// buyCreditsLinkResponse is the response from the add_funds_link endpoint: a
+// handoff token the buy credits page sends back with each request it makes.
+type buyCreditsLinkResponse struct {
+	HandoffToken string `json:"handoff_token"`
+	ExpiresIn    int    `json:"expires_in"`
+}
 
 func runBillingBuyCredits(cmd *cobra.Command, args []string) error {
 	c := clientFromCmd(cmd)
@@ -60,27 +71,11 @@ func runBillingBuyCredits(cmd *cobra.Command, args []string) error {
 		return errNoClient(cmd)
 	}
 
-	// The link is minted outside the client's request path, which is where
-	// --read-only is otherwise enforced, and the session it opens can spend.
+	// Refused before any request, with the reason, where the client would
+	// refuse the POST only after the account read.
 	if c.ReadOnly() {
-		err := fmt.Errorf("read-only mode: buy-credits creates a sign-in link (use without --read-only to allow it)")
+		err := fmt.Errorf("read-only mode: buy-credits creates a buy credits link (use without --read-only to allow it)")
 		output.PrintError(output.CodeValidationError, err.Error(), nil)
-		return err
-	}
-
-	// Only a service account token can mint a link, and a pre-exchanged access
-	// token may belong to a different account than the one it would mint for.
-	if client.ResolveAccessToken() != "" {
-		err := fmt.Errorf("buy-credits can't run with CIO_ACCESS_TOKEN set: the sign-in link needs a service account token")
-		output.PrintError(output.CodeAuthError, err.Error(), map[string]any{
-			"hint": "Unset CIO_ACCESS_TOKEN and sign in with 'cio auth login', or set CIO_TOKEN to a service account token.",
-		})
-		return err
-	}
-	saToken := c.ServiceAccountToken()
-	if saToken == "" {
-		err := fmt.Errorf("not authenticated. Run 'cio auth login' or set CIO_TOKEN")
-		output.PrintError(output.CodeAuthError, err.Error(), nil)
 		return err
 	}
 
@@ -88,18 +83,15 @@ func runBillingBuyCredits(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return handleAPIError(err)
 	}
-	var resp struct {
-		Account struct {
-			BillingVendor string `json:"billing_vendor"`
-			SSOSetting    string `json:"sso_setting"`
-		} `json:"account"`
+	var current struct {
+		Account billingAccount `json:"account"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := json.Unmarshal(raw, &current); err != nil {
 		output.PrintError(output.CodeGeneralError, "failed to parse account response", nil)
 		return err
 	}
 
-	if resp.Account.BillingVendor != flexBillingVendor {
+	if current.Account.BillingVendor != flexBillingVendor {
 		err := fmt.Errorf("buy credits is only available on the Flex plan")
 		output.PrintError(output.CodeValidationError, err.Error(), map[string]any{
 			"hint": "This account isn't on Flex, so it has no balance to buy credits for. Its plan is under Settings → Billing in Customer.io.",
@@ -107,64 +99,58 @@ func runBillingBuyCredits(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// The sign-in link refuses an account that requires SSO, so send the
-	// person to the page itself to sign in there.
-	if resp.Account.SSOSetting == "required" {
-		pageURL := resolveUIBase(c.BaseURL()) + buyCreditsPagePath
-		if GetDryRun(cmd) {
-			return output.FprintJSON(cmd.OutOrStdout(), map[string]any{
-				"dry_run":          true,
-				"url":              pageURL,
-				"sign_in_required": true,
-			})
-		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "This account signs in with SSO, so the CLI can't sign you in. Open this URL in your browser and sign in with SSO to buy credits:\n\n    %s\n\n", pageURL)
-		return printBuyCreditsResult(cmd, map[string]any{
-			"status":           "ok",
-			"message":          "Open the URL in your browser and sign in with SSO to buy credits.",
-			"url":              pageURL,
-			"sign_in_required": true,
-		})
+	accountID := current.Account.ID.String()
+	if err := validate.ValidateResourceID(accountID); err != nil {
+		output.PrintError(output.CodeGeneralError, "the account read returned an invalid account id", nil)
+		return err
 	}
+	linkPath := "/v1/accounts/" + url.PathEscape(accountID) + "/billing/add_funds_link"
 
-	body := map[string]string{"destination": client.LoginCLILinkDestinationAddFunds}
 	if GetDryRun(cmd) {
 		return output.FprintJSON(cmd.OutOrStdout(), map[string]any{
 			"dry_run": true,
 			"method":  "POST",
-			"url":     c.BaseURL() + "/v1/login_cli/link",
-			"headers": map[string]string{
-				"Authorization": "Bearer [REDACTED]",
-				"Content-Type":  "application/json",
-			},
-			"body": body,
+			"url":     c.BaseURL() + linkPath,
 		})
 	}
 
-	timeout, _ := cmd.Flags().GetDuration("timeout")
-	link, err := client.MintLoginCLILink(cmd.Context(), c.BaseURL(), saToken, client.LoginCLILinkDestinationAddFunds, timeout)
+	raw, err = c.Do(cmd.Context(), "POST", linkPath, nil, nil)
 	if err != nil {
 		return handleBuyCreditsError(err)
 	}
+	var link buyCreditsLinkResponse
+	if err := json.Unmarshal(raw, &link); err != nil {
+		output.PrintError(output.CodeGeneralError, "failed to parse buy credits link response", nil)
+		return err
+	}
+	// The token goes into a URL the person opens, so it must be the plain
+	// code the server mints and nothing that could reshape the URL.
+	if !handoffTokenPattern.MatchString(link.HandoffToken) {
+		err := errors.New("the buy credits link response has no usable handoff_token")
+		output.PrintError(output.CodeGeneralError, err.Error(), nil)
+		return err
+	}
 
-	linkURL := resolveCLILoginURL(c.BaseURL()) + "?token=" + url.QueryEscape(link.HandoffToken)
+	// The token rides in the fragment, which the browser never sends to a
+	// server, so it stays out of access logs and referrers.
+	linkURL := resolveUIBase(c.BaseURL()) + buyCreditsPagePath + "#" + link.HandoffToken
+	minutes := link.ExpiresIn / 60
 
 	fmt.Fprintf(cmd.ErrOrStderr(), "Open this URL in your browser to buy credits for your Customer.io account:\n\n    %s\n\n", linkURL)
-	fmt.Fprintf(cmd.ErrOrStderr(), "This link is valid for %d seconds and works once. If it expires, run 'cio billing buy-credits' again.\n", link.ExpiresIn)
+	fmt.Fprintf(cmd.ErrOrStderr(), "The page names the account and takes a card payment. It doesn't sign the browser in. The link can start a payment for %d minutes; if it expires, run 'cio billing buy-credits' again.\n", minutes)
 
-	return printBuyCreditsResult(cmd, map[string]any{
+	data, _ := json.Marshal(map[string]any{
 		"status":     "ok",
 		"message":    "Open the URL in your browser to buy credits.",
 		"url":        linkURL,
 		"expires_in": link.ExpiresIn,
 	})
-}
-
-func printBuyCreditsResult(cmd *cobra.Command, result map[string]any) error {
-	data, _ := json.Marshal(result)
 	return output.FprintProcess(cmd.OutOrStdout(), json.RawMessage(data), GetJQFlag(cmd), GetRawFlag(cmd))
 }
 
+// handleBuyCreditsError passes on the server's reason for refusing a link, which
+// says what plan, approval and permission buying credits needs, where
+// handleAPIError would reduce a 400 to its status line.
 func handleBuyCreditsError(err error) error {
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) && !client.IsAccountAccessLocked(err) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusForbidden) {
@@ -178,6 +164,15 @@ func handleBuyCreditsError(err error) error {
 			})
 			return runreport.WithReason(errors.New(detail), "http_error")
 		}
+	}
+	// An API that predates the link has no such route.
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		err := errors.New("this Customer.io API doesn't offer buy credits links yet")
+		output.PrintError(output.CodeAPIError, err.Error(), map[string]any{
+			"status_code": http.StatusNotFound,
+			"hint":        "Buy credits in Customer.io under Settings → Billing.",
+		})
+		return runreport.WithReason(err, "http_error")
 	}
 	return handleAPIError(err)
 }

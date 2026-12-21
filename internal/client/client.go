@@ -873,26 +873,17 @@ type LoginCLILinkResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-// LoginCLILinkDestinationAddFunds lands the signed-in browser on Buy credits.
-const LoginCLILinkDestinationAddFunds = "add_funds"
-
 // MintLoginCLILink asks the backend for a short-lived JWT that the user can
 // click to bootstrap a browser session for fly.customer.io. The CLI's
 // existing sa_live_ token is the credential — we send it as a Bearer token,
 // not in the URL.
-//
-// destination names where the browser lands once signed in; "" is the
-// dashboard home. The server maps the name to a path, so it is never a URL.
-func MintLoginCLILink(ctx context.Context, baseURL, saToken, destination string, timeout time.Duration) (*LoginCLILinkResponse, error) {
+func MintLoginCLILink(ctx context.Context, baseURL, saToken string, timeout time.Duration) (*LoginCLILinkResponse, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
 	httpClient := &http.Client{Timeout: timeout}
 
 	body := []byte("{}")
-	if destination != "" {
-		body, _ = json.Marshal(map[string]string{"destination": destination})
-	}
 
 	u := strings.TrimRight(baseURL, "/") + "/v1/login_cli/link"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))

@@ -259,21 +259,23 @@ cio billing status --jq .warnings
 
 ## Buying Credits (Flex)
 
-On a Flex account, `cio billing buy-credits` prints a one-time link that signs
-the browser in and opens Buy credits. The person pays on that page; the CLI never
-charges anything. Run it once the person says they're ready to buy credits, and
-give them the `url`.
+On a Flex account, `cio billing buy-credits` prints a link to a page where the
+person buys credits with a card they enter there. The link doesn't sign the
+browser in. It only buys credits, and only for this account, which the page
+names. The CLI never charges anything. Run it once the person says they're
+ready to buy credits, and give them the `url`.
 
 ```bash
 cio billing buy-credits --jq .url -r
 ```
 
-- The link lasts `expires_in` seconds (60) and works once. If it expires, run
-  the command again for a fresh one.
-- `"sign_in_required": true` means the account requires SSO. The `url` is then
-  the billing page itself, and the person signs in with SSO there.
-- On another plan, or when the token's creator can't manage billing, the
-  command fails with a `message` that says why. Pass it on as written.
+- The link can start a payment for `expires_in` seconds (900). If it expires,
+  run the command again for a fresh one.
+- The page never uses a card already on the account. To pay with a saved card
+  or turn on auto-reload, the person signs in and uses Billing.
+- On another plan, before the account is approved, or when the login can't
+  view and manage billing, the command fails with a `message` that says why.
+  Pass it on as written.
 - It needs a service account token, so it fails when `CIO_ACCESS_TOKEN` is set
   and under `--read-only`.
 
@@ -328,7 +330,7 @@ When `send_cost` has a non-empty `email_redirected_to`, the workspace delivers e
 
 When `wallet_covers` is false, or a 402 with code `insufficient_funds` says the wallet can't pay, tell the user the cost, the shortfall (from a 402, or from `send_cost` when `balance_visible` is true), and the `add_funds_url`. If auto-reload isn't already on (`cio billing status` shows it as `funds.auto_reload`), suggest turning it on in Billing; if it is on, suggest checking its payment method and monthly cap there. When the response has `held_sends`, also tell them how many sends `held_sends.count` says are already held for lack of credits, even when it's 0, and say "at least" when `capped` is true. Ask before you send, as above. If they still want to send before buying credits, tell them the send may be refused or held until they buy credits, and don't look for another way to send. Never offer to buy credits yourself: the user buys them on the page at `add_funds_url`, or through the link `cio billing buy-credits` prints.
 
-When the user asks you to buy credits, add funds or top up the wallet, run `cio billing buy-credits` and give them the `url` it prints. The page it opens is where they choose the amount and pay. When the output has `expires_in`, the link stops working after that many seconds, so give it to them as soon as you run the command, and run it again if they need a fresh link. Pass on the command's `message` as written. Don't make the purchase yourself, and once they say they've paid, run `cio billing status` to confirm the new balance.
+When the user asks you to buy credits, add funds or top up the wallet, run `cio billing buy-credits` and give them the `url` it prints. The page it opens is where they choose the amount, enter a card and pay, without signing in. The link can start a payment for `expires_in` seconds, so give it to them as soon as you run the command, and run it again if they need a fresh link. Pass on the command's `message` as written. Don't make the purchase yourself, and once they say they've paid, run `cio billing status` to confirm the new balance.
 
 ## Retry Behavior
 
