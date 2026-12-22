@@ -3,8 +3,10 @@ package cmd
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -135,8 +137,8 @@ see this command's output):
 The command waits up to 90 seconds. On timeout, re-run it right away
 without ending your turn. Never have the user paste a token into the
 conversation. Plain 'cio auth login' asks for a pasted token when none is
-stored, so it fails without a terminal. For signup, remote shells and EU
-accounts, run 'cio skills read cio/auth.md'.
+stored or the stored one has expired, so it fails without a terminal. For
+signup, remote shells and EU accounts, run 'cio skills read cio/auth.md'.
 
 If you're already signed in, this prints a link to open Customer.io in
 your browser — no password needed.
@@ -175,6 +177,7 @@ re-authenticates whichever profile is currently selected (see 'cio profile').`,
 			token string
 			err   error
 		)
+		apiURL := resolveLoginAPIURL(cmd)
 
 		switch {
 		case fromClipboard:
@@ -199,19 +202,41 @@ re-authenticates whichever profile is currently selected (see 'cio profile').`,
 			// handoff: print a URL with a short-lived JWT that signs the
 			// user into fly directly. Skips the password-reset detour for
 			// users who signed up via CLI.
-			if existing := loadStoredServiceAccountToken(); existing != "" {
-				return runLoginCLILink(cmd, existing)
+			existing := loadStoredServiceAccountToken()
+			if existing != "" {
+				if err := runLoginCLILink(cmd, existing); !errors.Is(err, errSavedLoginRejected) {
+					return err
+				}
+
+				// The token page is on the saved host, so verify the new token there too.
+				// A saved regional default is left out, since the new account may be in another region.
+				if creds, err := client.ReadCredentials(); err == nil && apiURL == "" && creds.APIURL != client.BaseURLForRegion(creds.Region) {
+					apiURL = creds.APIURL
+				}
 			}
 
 			// Without a terminal, as in an agent's shell, stdin may never
 			// close, so the prompt would hang. Say what works instead.
 			if !canPromptForToken(cmd.InOrStdin()) {
+				if existing != "" {
+					err := fmt.Errorf("%w, and there is no terminal to paste a new token into", errSavedLoginRejected)
+					output.PrintError(output.CodeAuthError, err.Error(), map[string]any{
+						"status_code": http.StatusUnauthorized,
+						"hint":        fmt.Sprintf("Run '%s' and have the user copy the token from the token page (see 'cio auth login --help').", clipboardLoginCommand(cmd, apiURL)),
+					})
+					return err
+				}
+
 				err := fmt.Errorf("no terminal to paste a token into")
 				runreport.Reason("auth")
 				output.PrintError(output.CodeValidationError, err.Error(), map[string]any{
 					"hint": "Run 'cio auth login --from-clipboard --wait' and have the user copy the token from the token page (see 'cio auth login --help'). To pipe a token in, use 'cio auth login --with-token'.",
 				})
 				return err
+			}
+
+			if existing != "" {
+				fmt.Fprint(cmd.ErrOrStderr(), "Your saved login has expired or was revoked. Sign in again to replace it.\n\n")
 			}
 
 			// Print the URL rather than shelling out to a browser — works
@@ -249,7 +274,7 @@ re-authenticates whichever profile is currently selected (see 'cio profile').`,
 
 		// Discover region: exchange token through the default endpoint, then
 		// call GET /v1/accounts/current to read data_center.
-		result, err := client.DiscoverRegion(cmd.Context(), token, resolveLoginAPIURL(cmd))
+		result, err := client.DiscoverRegion(cmd.Context(), token, apiURL)
 		if err != nil {
 			// Don't persist on failure — a rejected token would pollute
 			// ~/.cio/config.json and break every subsequent command.
@@ -272,7 +297,7 @@ re-authenticates whichever profile is currently selected (see 'cio profile').`,
 
 		// Persist a custom base URL (e.g. staging) so the profile reuses it
 		// without re-passing --api-url on every command.
-		if apiURL := resolveLoginAPIURL(cmd); apiURL != "" {
+		if apiURL != "" {
 			creds.APIURL = apiURL
 		}
 
@@ -485,6 +510,9 @@ var authSignupCmd = &cobra.Command{
 Step 1: 'cio auth signup start' sends a verification code to your email.
 Step 2: 'cio auth signup verify' confirms the code and creates your account.
 
+We strongly recommend passing company_name to verify. It names your account
+and its first workspace, and helps us get your account ready.
+
 If your company already has a Customer.io account, verify creates nothing
 and offers a choice: 'cio auth signup join' asks to join your team's
 account, and verify with the offer's signup_token creates a new account.`,
@@ -501,7 +529,8 @@ var authSignupStartCmd = &cobra.Command{
   cio auth signup start --json '{"email":"you@example.com"}'
 
 Only the email goes here. The data center, company name, and the user's
-name go on 'cio auth signup verify'.`,
+name go on 'cio auth signup verify'. Have the company name ready: it's
+optional but strongly recommended.`,
 	Args: cobra.NoArgs,
 	RunE: runAuthSignupStart,
 }
@@ -522,6 +551,11 @@ var authSignupVerifyCmd = &cobra.Command{
 
 data_center is required and is "us" or "eu". It can't be changed once the
 account exists.
+
+company_name is optional but strongly recommended. It names your account and
+its first workspace, and helps us get your account ready. Without it, we guess
+a name from your email. Agents: ask the user for it, and leave it out rather
+than making one up.
 
 On success, your credentials are saved automatically and you're ready
 to use the CLI.
@@ -632,8 +666,15 @@ const signupUnderReviewNextSteps = "The account was created and is under review 
 // underReviewLoginCommand is the login for the new account, with the --api-url
 // and profile this signup used, so it signs in to the same host and profile.
 func underReviewLoginCommand(cmd *cobra.Command) string {
+	apiURL, _ := cmd.Flags().GetString("api-url")
+	return clipboardLoginCommand(cmd, apiURL)
+}
+
+// clipboardLoginCommand is the waiting login for apiURL, if set, and the
+// profile this command was asked to use.
+func clipboardLoginCommand(cmd *cobra.Command, apiURL string) string {
 	parts := []string{"cio auth login --from-clipboard --wait"}
-	if apiURL, _ := cmd.Flags().GetString("api-url"); apiURL != "" {
+	if apiURL != "" {
 		parts = append(parts, "--api-url", shellQuote(apiURL))
 	}
 	profile, _ := cmd.Flags().GetString("profile")
@@ -802,10 +843,15 @@ func loadStoredServiceAccountToken() string {
 	return creds.ServiceAccountToken
 }
 
+var errSavedLoginRejected = errors.New("your saved login has expired or was revoked")
+
 // runLoginCLILink exchanges a stored sa_live_ for a short-lived JWT and
 // prints a one-click URL the user can open to sign into the Customer.io
 // web UI. The CLI's stored credentials are unchanged — this flow only
 // bootstraps a browser session, it does not refresh the saved token.
+// If the saved login's own host rejects saToken, it returns
+// errSavedLoginRejected without printing an error, so the caller can start a
+// new sign-in.
 func runLoginCLILink(cmd *cobra.Command, saToken string) error {
 	// Honor the host the stored credentials were issued against before falling
 	// back to the region default. Otherwise a token minted on a non-production
@@ -818,6 +864,11 @@ func runLoginCLILink(cmd *cobra.Command, saToken string) error {
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 
 	resp, err := client.MintLoginCLILink(cmd.Context(), baseURL, saToken, timeout)
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized && isSavedLoginHost(baseURL) {
+		return errSavedLoginRejected
+	}
+
 	if err != nil {
 		return handleAPIError(err)
 	}
@@ -833,6 +884,20 @@ func runLoginCLILink(cmd *cobra.Command, saToken string) error {
 		"url":        uiURL,
 		"expires_in": resp.ExpiresIn,
 	})
+}
+
+// isSavedLoginHost reports whether baseURL is the host the saved login belongs
+// to. Another host, as from --api-url, refuses a login that still works.
+func isSavedLoginHost(baseURL string) bool {
+	creds, err := client.ReadCredentials()
+	if err != nil {
+		return false
+	}
+	saved := creds.APIURL
+	if saved == "" {
+		saved = client.BaseURLForRegion(creds.Region)
+	}
+	return strings.TrimRight(baseURL, "/") == strings.TrimRight(saved, "/")
 }
 
 // resolveCLILoginURL returns the hosted CLI login page URL for a given API base

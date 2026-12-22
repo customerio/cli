@@ -24,9 +24,13 @@ If the user has no Customer.io account, create one for them with
 `cio auth signup start`, then `cio auth signup verify` with the code the user
 gets by email. Before `signup start`, ask the user which email address to sign
 up with, even if you already know one for them, and wait for the answer. Also
-ask which data center (US or EU) the account belongs in. Wait for the emailed
-code and never guess one. `verify` saves the credentials, so no login is needed
-afterward. If `verify` returns `join_available`, the user's company already has
+ask which data center (US or EU) the account belongs in, and the user's company
+name. Passing `company_name` to `verify` is optional but strongly recommended:
+it names the account and its first workspace, and helps Customer.io get the
+account ready. If the user doesn't give one, leave it out rather than making
+one up. Wait for the emailed code and never guess one. `verify` saves the
+credentials, so no login is needed afterward. If `verify` returns
+`join_available`, the user's company already has
 an account and none was created: ask the user whether to request access or
 create a new account, then run the matching choice from the response. If `verify`
 returns `access_locked: true` (`status: "under_review"`), the account exists but

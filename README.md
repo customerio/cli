@@ -84,8 +84,11 @@ cio auth signup verify --json '{
 }'
 ```
 
-`data_center` is `us` or `eu`. AI agents can run this for the user; the full
-flow is in `cio skills read cio/auth.md`.
+`data_center` is `us` or `eu`. `company_name` is optional but strongly
+recommended: it names your account and its first workspace, and helps us get
+your account ready.
+AI agents can run this for the user; the full flow is in
+`cio skills read cio/auth.md`.
 
 Customer.io may create a new account under review. Then `verify` returns
 `access_locked: true` and `status: "under_review"` with no token, and saves no
@@ -154,6 +157,13 @@ an account when it can't save credentials there.
 CIO_CONFIG="$HOME/.cio/agent.json" cio auth login --from-clipboard --wait
 CIO_CONFIG="$HOME/.cio/agent.json" cio profile list
 ```
+
+### Session Grouping
+
+When Claude Code, Codex or Cursor runs the CLI, requests to Customer.io include
+that tool's session ID (from `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION_ID`,
+`CODEX_THREAD_ID` or `CURSOR_CONVERSATION_ID`) in the `X-CIO-Session-ID` header.
+Customer.io uses it to group the requests one session made.
 
 ### Profiles
 

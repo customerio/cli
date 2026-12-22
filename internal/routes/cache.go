@@ -15,6 +15,7 @@ import (
 
 	"github.com/customerio/cli/internal/ciohome"
 	"github.com/customerio/cli/internal/filelock"
+	"github.com/customerio/cli/internal/harness"
 	"github.com/customerio/cli/internal/useragent"
 )
 
@@ -318,6 +319,7 @@ func downloadSpec(ctx context.Context, httpClient *http.Client, url, etag, acces
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", useragent.Get())
+	harness.SetSessionHeader(req.Header)
 	if accessToken != "" {
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}

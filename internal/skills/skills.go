@@ -16,6 +16,7 @@ import (
 
 	"github.com/customerio/cli/internal/ciohome"
 	"github.com/customerio/cli/internal/filelock"
+	"github.com/customerio/cli/internal/harness"
 	"github.com/customerio/cli/internal/runreport"
 	"github.com/customerio/cli/internal/useragent"
 )
@@ -321,6 +322,7 @@ func downloadSkills(ctx context.Context, httpClient *http.Client, url, userAgent
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
+	harness.SetSessionHeader(req.Header)
 	// Authenticated fetches get a bundle scoped to the account's plan; the
 	// endpoint also serves unauthenticated callers (the full, unscoped bundle).
 	if accessToken != "" {

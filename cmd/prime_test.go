@@ -26,7 +26,7 @@ func TestPrime_NamesSignupForNewAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, want := range []string{"cio auth signup start", "cio auth signup verify", "ask the user which email address"} {
+	for _, want := range []string{"cio auth signup start", "cio auth signup verify", "ask the user which email address", "`company_name`"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("expected prime output to name %q", want)
 		}

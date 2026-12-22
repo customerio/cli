@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/customerio/cli/internal/harness"
 	"github.com/customerio/cli/internal/runreport"
 	"github.com/customerio/cli/internal/useragent"
 )
@@ -60,6 +61,8 @@ var agentCallHeaders = map[string]string{
 //   - X-CIO-Session-ID, X-CIO-Exchange-ID, X-CIO-Tool-Call-ID — forwarded from
 //     $CIO_SESSION_ID, $CIO_EXCHANGE_ID and $CIO_TOOL_CALL_ID when run by the
 //     agent sandbox, so audit logs can name the agent turn that made a change.
+//     Outside the sandbox only X-CIO-Session-ID is sent, holding the session ID
+//     of the AI coding tool running the CLI, so its requests can be grouped.
 func setStandardHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", useragent.Get())
 	req.Header.Set("X-Validate", "strict")
@@ -74,6 +77,7 @@ func setStandardHeaders(req *http.Request) {
 	} else {
 		req.Header.Set("X-CIO-Source", "CLI")
 	}
+	harness.SetSessionHeader(req.Header)
 	if command != "" {
 		req.Header.Set("X-CIO-Command", command)
 	}
