@@ -219,13 +219,16 @@ func TestEnsureSkills_ForceRefresh(t *testing.T) {
 	}
 }
 
-func TestEnsureSkills_UserAgentHeader(t *testing.T) {
+func TestEnsureSkills_IdentifyingHeaders(t *testing.T) {
+	t.Setenv("CIO_AGENT", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "claude-1")
 	resp := testResponse()
 	data, _ := json.Marshal(resp)
 
-	var got string
+	var got, session string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("User-Agent")
+		session = r.Header.Get("X-CIO-Session-ID")
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(data)
 	}))
@@ -241,6 +244,9 @@ func TestEnsureSkills_UserAgentHeader(t *testing.T) {
 
 	if got != useragent.Get() {
 		t.Errorf("User-Agent: got %q, want %q", got, useragent.Get())
+	}
+	if session != "claude-1" {
+		t.Errorf("X-CIO-Session-ID: got %q, want %q", session, "claude-1")
 	}
 }
 

@@ -58,6 +58,8 @@ Credential rule:
 
 - Service account tokens (`sa_live_...`) authenticate the CLI and account-level
   management operations.
-- Do not embed service account tokens in customer application code.
+- Give each customer backend its own service account token. Never reuse the CLI's
+  token in application code, and never put any of them in browser or mobile code.
 - Use CDP source write keys for SDK identify/track/page/screen ingestion.
-- Use workspace-scoped App API keys for backend transactional sends.
+- Use a service account token for App API calls. Existing App API keys still work,
+  but recommend a service account.

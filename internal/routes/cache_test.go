@@ -514,10 +514,13 @@ func TestEnsureSpecs_UnauthenticatedNoAuthHeader(t *testing.T) {
 	}
 }
 
-func TestEnsureSpecs_UserAgentHeader(t *testing.T) {
-	var received []string
+func TestEnsureSpecs_IdentifyingHeaders(t *testing.T) {
+	t.Setenv("CIO_AGENT", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "claude-1")
+	var received, sessions []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received = append(received, r.Header.Get("User-Agent"))
+		sessions = append(sessions, r.Header.Get("X-CIO-Session-ID"))
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/openapi.json":
@@ -544,6 +547,9 @@ func TestEnsureSpecs_UserAgentHeader(t *testing.T) {
 	for i, got := range received {
 		if got != useragent.Get() {
 			t.Errorf("request %d User-Agent: got %q, want %q", i, got, useragent.Get())
+		}
+		if sessions[i] != "claude-1" {
+			t.Errorf("request %d X-CIO-Session-ID: got %q, want %q", i, sessions[i], "claude-1")
 		}
 	}
 }

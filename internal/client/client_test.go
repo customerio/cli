@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/customerio/cli/internal/harness"
 	"github.com/customerio/cli/internal/useragent"
 )
 
@@ -797,12 +798,18 @@ func TestDoTrack_StandardHeaders(t *testing.T) {
 func TestClient_Do_AgentCallHeaders(t *testing.T) {
 	headers := []string{"X-CIO-Session-ID", "X-CIO-Exchange-ID", "X-CIO-Tool-Call-ID"}
 	cases := []struct {
-		name  string
-		agent string
-		want  []string
+		name    string
+		agent   string
+		harness map[string]string
+		want    []string
 	}{
-		{"agent forwards the call", "1", []string{"42", "exchange-1", "toolu_1"}},
-		{"outside the agent sends nothing", "", []string{"", "", ""}},
+		{"agent forwards the call", "1", map[string]string{"CLAUDE_CODE_SESSION_ID": "claude-1"}, []string{"42", "exchange-1", "toolu_1"}},
+		{"outside the agent sends nothing", "", nil, []string{"", "", ""}},
+		{"claude code session", "", map[string]string{"CLAUDE_CODE_SESSION_ID": "claude-1"}, []string{"claude-1", "", ""}},
+		{"codex session", "", map[string]string{"CODEX_SESSION_ID": "codex-1", "CODEX_THREAD_ID": "thread-1"}, []string{"codex-1", "", ""}},
+		{"codex thread only", "", map[string]string{"CODEX_THREAD_ID": "thread-1"}, []string{"thread-1", "", ""}},
+		{"cursor conversation", "", map[string]string{"CURSOR_CONVERSATION_ID": "cursor-1"}, []string{"cursor-1", "", ""}},
+		{"malformed session is dropped", "", map[string]string{"CLAUDE_CODE_SESSION_ID": "a\nb"}, []string{"", "", ""}},
 	}
 
 	for _, tc := range cases {
@@ -811,6 +818,9 @@ func TestClient_Do_AgentCallHeaders(t *testing.T) {
 			t.Setenv("CIO_SESSION_ID", "42")
 			t.Setenv("CIO_EXCHANGE_ID", "exchange-1")
 			t.Setenv("CIO_TOOL_CALL_ID", "toolu_1")
+			for _, env := range harness.SessionEnvs {
+				t.Setenv(env, tc.harness[env])
+			}
 
 			got := make([]string, len(headers))
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

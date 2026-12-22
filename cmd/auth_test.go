@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -672,6 +673,178 @@ func TestAuthLogin_StoredTokenHandoffUsesStoredAPIURL(t *testing.T) {
 	want := "https://fly.example.test/cli?token=handoff-jwt-xyz"
 	if gotURL != want {
 		t.Errorf("expected URL %q, got %q", want, gotURL)
+	}
+}
+
+// seedSavedLogin saves a login for a server that answers the browser link
+// request with linkStatus and accepts only sa_live_new as a new token.
+func seedSavedLogin(t *testing.T, linkStatus int) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CIO_TOKEN", "")
+	t.Setenv("CIO_API_URL", "")
+	t.Setenv("CIO_UI_URL", "https://fly.example.test")
+
+	oauth := oauthServer(t, "sa_live_new")
+	t.Cleanup(oauth.Close)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/login_cli/link" {
+			w.WriteHeader(linkStatus)
+			_, _ = w.Write([]byte(`{"error":"refused"}`))
+			return
+		}
+		oauth.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	if err := client.WriteCredentials(&client.Credentials{
+		ServiceAccountToken: "sa_live_expired",
+		AccountID:           "42",
+		Region:              "us",
+		APIURL:              server.URL,
+	}); err != nil {
+		t.Fatalf("seed credentials: %v", err)
+	}
+}
+
+func assertSavedToken(t *testing.T, want string) {
+	t.Helper()
+	creds, err := client.ReadCredentials()
+	if err != nil {
+		t.Fatalf("read credentials: %v", err)
+	}
+	if creds.ServiceAccountToken != want {
+		t.Errorf("saved token = %q, want %q", creds.ServiceAccountToken, want)
+	}
+}
+
+func TestAuthLogin_RejectedSavedTokenPromptsForNewOne(t *testing.T) {
+	for _, tc := range []struct {
+		name, pasted, wantSaved string
+		wantErr                 bool
+	}{
+		{name: "accepted token replaces the saved one", pasted: "sa_live_new", wantSaved: "sa_live_new"},
+		{name: "refused token keeps the saved one", pasted: "sa_live_wrong", wantSaved: "sa_live_expired", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seedSavedLogin(t, http.StatusUnauthorized)
+
+			// An earlier command leaves a remembered rejection of the saved token.
+			if stdout, _, _ := executeCommand("auth", "status"); !strings.Contains(stdout, `"verified":false`) {
+				t.Fatalf("expected the saved login to be rejected, got: %s", stdout)
+			}
+
+			rootCmd.SetIn(strings.NewReader(tc.pasted + "\n"))
+			t.Cleanup(func() { rootCmd.SetIn(nil) })
+
+			var stdout, stderr string
+			var err error
+			printed := captureStderr(t, func() {
+				stdout, stderr, err = executeCommand("auth", "login")
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error: %v", err, tc.wantErr)
+			}
+			for _, want := range []string{"saved login has expired", "https://fly.example.test/cli\n", "Paste token:"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr is missing %q:\n%s", want, stderr)
+				}
+			}
+			assertSavedToken(t, tc.wantSaved)
+			if tc.wantErr {
+				return
+			}
+
+			if !json.Valid([]byte(stdout)) {
+				t.Errorf("stdout is not JSON: %s", stdout)
+			}
+			if printed != "" {
+				t.Errorf("expected no error object, got: %s", printed)
+			}
+			if stdout, _, _ := executeCommand("auth", "status"); !strings.Contains(stdout, `"verified":true`) {
+				t.Errorf("expected the new login to work, got: %s", stdout)
+			}
+		})
+	}
+}
+
+func TestAuthLogin_RejectedSavedTokenWithoutTerminal(t *testing.T) {
+	seedSavedLogin(t, http.StatusUnauthorized)
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer devNull.Close()
+	rootCmd.SetIn(devNull)
+	t.Cleanup(func() { rootCmd.SetIn(nil) })
+
+	printed := captureStderr(t, func() {
+		_, _, err = executeCommand("auth", "login", "--profile", "default")
+	})
+	if err == nil {
+		t.Fatal("expected an error without a terminal")
+	}
+	if !json.Valid([]byte(printed)) {
+		t.Errorf("expected exactly one JSON error, got: %s", printed)
+	}
+	creds, err := client.ReadCredentials()
+	if err != nil {
+		t.Fatalf("read credentials: %v", err)
+	}
+	for _, want := range []string{`"code":"AUTH_ERROR"`, "saved login has expired", "--from-clipboard --wait --api-url ", creds.APIURL, "--profile "} {
+		if !strings.Contains(printed, want) {
+			t.Errorf("error is missing %q: %s", want, printed)
+		}
+	}
+	assertSavedToken(t, "sa_live_expired")
+}
+
+// Another host refusing the saved token says nothing about the login itself.
+func TestAuthLogin_SavedTokenRejectedByAnotherHostSurfaces(t *testing.T) {
+	seedSavedLogin(t, http.StatusUnauthorized)
+	creds, err := client.ReadCredentials()
+	if err != nil {
+		t.Fatalf("read credentials: %v", err)
+	}
+	otherHost := creds.APIURL
+	creds.APIURL = ""
+	if err := client.WriteCredentials(creds); err != nil {
+		t.Fatalf("write credentials: %v", err)
+	}
+
+	rootCmd.SetIn(strings.NewReader("sa_live_new\n"))
+	t.Cleanup(func() { rootCmd.SetIn(nil) })
+	printed := captureStderr(t, func() {
+		_, _, err = executeCommand("auth", "login", "--api-url", otherHost)
+	})
+	if err == nil || !strings.Contains(printed, `"code":"AUTH_ERROR"`) {
+		t.Errorf("expected the 401 to surface, got err %v: %s", err, printed)
+	}
+	assertSavedToken(t, "sa_live_expired")
+}
+
+func TestAuthLogin_SavedTokenOtherFailuresSurface(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			seedSavedLogin(t, status)
+
+			var stderr string
+			var err error
+			printed := captureStderr(t, func() {
+				_, stderr, err = executeCommand("auth", "login")
+			})
+			var apiErr *client.APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != status {
+				t.Fatalf("err = %v, want HTTP %d", err, status)
+			}
+			if !strings.Contains(printed, fmt.Sprintf(`"status_code":%d`, status)) {
+				t.Errorf("expected the API error to be printed, got: %s", printed)
+			}
+			if strings.Contains(stderr, "Paste token:") {
+				t.Errorf("expected no prompt, got: %s", stderr)
+			}
+		})
 	}
 }
 
