@@ -338,8 +338,15 @@ When the user asks you to buy credits, add funds or top up the wallet, run `cio 
 
 ## Retry Behavior
 
-Automatic retries on HTTP 429, and on 5xx for GET and HEAD only, with exponential backoff and jitter. Default: 3 retries. Respects `Retry-After` headers.
+Automatic retries on HTTP 429, and on 5xx for reads, with exponential backoff and jitter. Default: 3 retries. Respects `Retry-After` headers.
 
 Signing in is retried the same way on 429 and 5xx, at most 4 times and for no more than a minute in total. When the login has expired or was revoked, the command fails at once with `AUTH_ERROR` (exit 3) and says to run `cio auth login`: don't re-run the command, ask the user to sign in again. When signing in stays rate limited, the command fails with `API_ERROR` and `retry_after_seconds`: wait that long before running anything again. The CLI remembers both between runs, so re-running sooner fails without contacting the server.
 
-A write (POST, PUT, PATCH, DELETE) is not retried after a 5xx, because it may already be saved. On any command that writes, a `WRITE_OUTCOME_UNKNOWN` warning on stderr means a write failed after it was sent (a 5xx, or a timeout or dropped connection before the full response arrived): read the resource before you send the write again. On any command that writes, a `JQ_UNREADABLE_AFTER_WRITE` warning means the write succeeded but `--jq` could not read the response: either jq failed and the full response is printed instead, or its output had no values, only nulls, or nulls for fields the response does not have, and the warning lists the response's top-level keys. On any command, a `JQ_PATH_NOT_IN_RESPONSE` warning means `--jq` reads a field path the response does not have, so an empty or null result reflects the path, not the data: fix the path from the listed top-level keys before you act on that result.
+GET and HEAD are reads. A POST is a read when its response has the header `X-CIO-Read-Only: true`, and the CLI checks that header for you. A write (any other POST, PUT, PATCH, DELETE) is not retried after a 5xx, because it may already be saved.
+
+Commands that write can print these warnings on stderr:
+
+- `WRITE_OUTCOME_UNKNOWN`: a write failed after it was sent (a 5xx, or a timeout or dropped connection before the full response arrived). Read the resource before you send the write again.
+- `JQ_UNREADABLE_AFTER_WRITE`: the request succeeded, and any change it makes is saved, but `--jq` did not give a usable result. If jq failed, the full response is printed instead. If jq ran, the warning lists the response's top-level keys. This happens when the jq output is empty, when it contains only nulls, or when it has nulls for fields the response does not have.
+
+Any command can print a `JQ_PATH_NOT_IN_RESPONSE` warning. It means `--jq` reads a field path the response does not have, so an empty or null result comes from the wrong path and says nothing about the data. Use the top-level keys listed in the warning to fix the path before you act on that result.

@@ -189,6 +189,8 @@ type APIError struct {
 	StatusCode int           `json:"status_code"`
 	Body       []byte        `json:"-"`
 	RetryAfter time.Duration `json:"-"`
+	// ReadOnly means the failed request could not have changed anything.
+	ReadOnly bool `json:"-"`
 }
 
 func (e *APIError) Error() string {
@@ -543,11 +545,22 @@ func (c *Client) Do(ctx context.Context, method, path string, params map[string]
 	if body != nil {
 		b = &Body{ContentType: "application/json", Bytes: body}
 	}
-	return c.DoWithBody(ctx, method, path, params, b)
+	resp, err := c.DoWithBody(ctx, method, path, params, b)
+	if err != nil {
+		return nil, err
+	}
+	return resp.JSON, nil
+}
+
+// Response is a successful answer from the API.
+type Response struct {
+	JSON json.RawMessage
+	// ReadOnly means the request changed nothing.
+	ReadOnly bool
 }
 
 // DoWithBody carries payloads that are not JSON, such as a multipart file upload.
-func (c *Client) DoWithBody(ctx context.Context, method, path string, params map[string]string, body *Body) (json.RawMessage, error) {
+func (c *Client) DoWithBody(ctx context.Context, method, path string, params map[string]string, body *Body) (*Response, error) {
 	// Block non-GET requests in read-only mode as a client-side safety net.
 	if c.readOnly && method != http.MethodGet {
 		return nil, fmt.Errorf("read-only mode: %s requests are not permitted (use without --read-only to allow writes)", method)
@@ -631,7 +644,7 @@ func (c *Client) DoWithBody(ctx context.Context, method, path string, params map
 			return nil, err
 		}
 
-		if !IsRetryable(method, apiErr.StatusCode) {
+		if !IsRetryable(apiErr) {
 			return nil, err
 		}
 		lastErr = err
@@ -694,7 +707,7 @@ func responseReadError(err error, status int) error {
 }
 
 // doOnce executes a single HTTP request (no retry).
-func (c *Client) doOnce(ctx context.Context, method, rawURL, accessToken string, body *Body) (json.RawMessage, error) {
+func (c *Client) doOnce(ctx context.Context, method, rawURL, accessToken string, body *Body) (*Response, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		bodyReader = bytes.NewReader(body.Bytes)
@@ -729,9 +742,11 @@ func (c *Client) doOnce(ctx context.Context, method, rawURL, accessToken string,
 		return nil, responseReadError(err, resp.StatusCode)
 	}
 
+	readOnly := answeredReadOnly(method, resp.Header)
 	if resp.StatusCode >= http.StatusBadRequest {
 		apiErr := &APIError{
 			StatusCode: resp.StatusCode,
+			ReadOnly:   readOnly,
 		}
 		if len(respBody) > 0 {
 			apiErr.Body = respBody
@@ -745,7 +760,7 @@ func (c *Client) doOnce(ctx context.Context, method, rawURL, accessToken string,
 	recordSendCost(resp.Header)
 
 	if len(respBody) == 0 {
-		return json.RawMessage("null"), nil
+		return &Response{JSON: json.RawMessage("null"), ReadOnly: readOnly}, nil
 	}
 
 	if !json.Valid(respBody) {
@@ -755,7 +770,7 @@ func (c *Client) doOnce(ctx context.Context, method, rawURL, accessToken string,
 		}
 	}
 
-	return json.RawMessage(respBody), nil
+	return &Response{JSON: respBody, ReadOnly: readOnly}, nil
 }
 
 // NonJSONResponseError is returned when the server responds with a success

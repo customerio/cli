@@ -57,13 +57,22 @@ func IsReadOnlyMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
 }
 
+// readOnlyHeader is "true" on responses from POST endpoints that only read.
+const readOnlyHeader = "X-CIO-Read-Only"
+
+// answeredReadOnly reports whether the request behind this response changed nothing.
+func answeredReadOnly(method string, header http.Header) bool {
+	return IsReadOnlyMethod(method) ||
+		(method == http.MethodPost && header.Get(readOnlyHeader) == "true")
+}
+
 // IsRetryable retries a write only on 429, because after a 5xx it may already
 // be saved and sending it again can duplicate it.
-func IsRetryable(method string, statusCode int) bool {
-	if statusCode == http.StatusTooManyRequests {
+func IsRetryable(apiErr *APIError) bool {
+	if apiErr.StatusCode == http.StatusTooManyRequests {
 		return true
 	}
-	return IsReadOnlyMethod(method) && statusCode >= http.StatusInternalServerError
+	return apiErr.ReadOnly && apiErr.StatusCode >= http.StatusInternalServerError
 }
 
 func isRetryableTimeout(method string, err error) bool {
@@ -73,7 +82,8 @@ func isRetryableTimeout(method string, err error) bool {
 }
 
 // MayHaveApplied reports whether the server may have carried out a request
-// that failed: it answered 5xx, or its response never fully arrived.
+// that failed and may have changed something: it answered 5xx, or its response
+// never fully arrived.
 func MayHaveApplied(err error) bool {
 	if errors.Is(err, errTokenExchange) {
 		return false
@@ -82,7 +92,7 @@ func MayHaveApplied(err error) bool {
 		return true
 	}
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.StatusCode >= http.StatusInternalServerError
+	return errors.As(err, &apiErr) && !apiErr.ReadOnly && apiErr.StatusCode >= http.StatusInternalServerError
 }
 
 // ParseRetryAfter parses the Retry-After header value.

@@ -988,21 +988,33 @@ func TestClient_Do_CapabilityGrantHeader(t *testing.T) {
 
 func TestClient_RetriesOnlyWhenRepeatingIsSafe(t *testing.T) {
 	cases := []struct {
-		method   string
-		status   int
-		wantSent int
+		method         string
+		status         int
+		readOnlyHeader string
+		wantSent       int
+		wantMayApply   bool
 	}{
-		{"GET", http.StatusBadGateway, 3},
-		{"POST", http.StatusBadGateway, 1},
-		{"PUT", http.StatusInternalServerError, 1},
-		{"DELETE", http.StatusGatewayTimeout, 1},
-		{"POST", http.StatusTooManyRequests, 3},
+		{"GET", http.StatusBadGateway, "", 3, false},
+		{"POST", http.StatusBadGateway, "", 1, true},
+		{"POST", http.StatusBadGateway, "true", 3, false},
+		{"POST", http.StatusBadGateway, "false", 1, true},
+		{"POST", http.StatusBadGateway, "1", 1, true},
+		{"POST", http.StatusBadRequest, "true", 1, false},
+		{"PUT", http.StatusInternalServerError, "", 1, true},
+		{"PUT", http.StatusBadGateway, "true", 1, true},
+		{"PATCH", http.StatusBadGateway, "true", 1, true},
+		{"DELETE", http.StatusGatewayTimeout, "", 1, true},
+		{"DELETE", http.StatusBadGateway, "true", 1, true},
+		{"POST", http.StatusTooManyRequests, "", 3, false},
 	}
 	for _, tc := range cases {
-		t.Run(fmt.Sprintf("%s %d", tc.method, tc.status), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %d header=%q", tc.method, tc.status, tc.readOnlyHeader), func(t *testing.T) {
 			sent := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				sent++
+				if tc.readOnlyHeader != "" {
+					w.Header().Set("X-CIO-Read-Only", tc.readOnlyHeader)
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(`{"errors":[]}`))
@@ -1014,13 +1026,39 @@ func TestClient_RetriesOnlyWhenRepeatingIsSafe(t *testing.T) {
 				AccessToken: "test-jwt",
 				RetryConfig: &RetryConfig{MaxRetries: 2, SleepFn: func(context.Context, time.Duration) error { return nil }},
 			})
-			if _, err := c.Do(context.Background(), tc.method, "/test", nil, nil); err == nil {
+			_, err := c.Do(context.Background(), tc.method, "/test", nil, nil)
+			if err == nil {
 				t.Fatal("expected an error")
 			}
 			if sent != tc.wantSent {
 				t.Errorf("sent %d requests, want %d", sent, tc.wantSent)
 			}
+			if got := MayHaveApplied(err); got != tc.wantMayApply {
+				t.Errorf("MayHaveApplied = %v, want %v", got, tc.wantMayApply)
+			}
 		})
+	}
+}
+
+func TestClient_ReadOnlyHeaderCountsPerAttempt(t *testing.T) {
+	sent := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent++
+		if sent == 1 {
+			w.Header().Set("X-CIO-Read-Only", "true")
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	c := New(Config{
+		BaseURL:     server.URL,
+		AccessToken: "test-jwt",
+		RetryConfig: &RetryConfig{MaxRetries: 3, SleepFn: func(context.Context, time.Duration) error { return nil }},
+	})
+	_, err := c.Do(context.Background(), "POST", "/test", nil, nil)
+	if sent != 2 || !MayHaveApplied(err) {
+		t.Errorf("sent=%d mayHaveApplied=%v, want it to stop as a write on the second answer", sent, MayHaveApplied(err))
 	}
 }
 

@@ -1242,19 +1242,25 @@ func TestAPI_WriteOutcomeUnknownWarning(t *testing.T) {
 	cases := []struct {
 		method      string
 		status      int
+		readOnly    bool
 		wantWarning bool
 	}{
-		{"POST", http.StatusBadGateway, true},
-		{"POST", http.StatusUnprocessableEntity, false},
-		{"GET", http.StatusBadGateway, false},
+		{"POST", http.StatusBadGateway, false, true},
+		{"POST", http.StatusUnprocessableEntity, false, false},
+		{"POST", http.StatusBadGateway, true, false},
+		{"PUT", http.StatusBadGateway, true, true},
+		{"GET", http.StatusBadGateway, false, false},
 	}
 	for _, tc := range cases {
-		t.Run(fmt.Sprintf("%s %d", tc.method, tc.status), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %d read-only=%v", tc.method, tc.status, tc.readOnly), func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("CIO_ACCESS_TOKEN", "jwt-test-session")
 			t.Setenv("CIO_MAX_RETRIES", "0")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if tc.readOnly {
+					w.Header().Set("X-CIO-Read-Only", "true")
+				}
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(`{"errors":[{"detail":"boom"}]}`))
 			}))
@@ -1364,6 +1370,50 @@ func TestAPI_RejectedLoginSaysToSignInAgain(t *testing.T) {
 	}
 	if got := requests.Load(); got != 0 {
 		t.Errorf("API requests = %d, want 0", got)
+	}
+}
+
+func TestAPI_JQWarningOnlyClaimsASaveForWrites(t *testing.T) {
+	cases := []struct{ method, readOnlyHeader, want string }{
+		{"POST", "true", ""},
+		{"POST", "", "the POST request succeeded and any change it makes is saved"},
+		{"POST", "false", "the POST request succeeded and any change it makes is saved"},
+		{"PUT", "true", "the PUT request succeeded and its change is saved"},
+		{"PATCH", "true", "the PATCH request succeeded and its change is saved"},
+		{"DELETE", "true", "the DELETE request succeeded and its change is saved"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s header=%q", tc.method, tc.readOnlyHeader), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CIO_ACCESS_TOKEN", "jwt-test-session")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.readOnlyHeader != "" {
+					w.Header().Set("X-CIO-Read-Only", tc.readOnlyHeader)
+				}
+				_, _ = w.Write([]byte(`{"templates":{}}`))
+			}))
+			defer server.Close()
+
+			_, stderr, err := executeCommand("api", "/v1/environments/{environment_id}/templates/by_id",
+				"--api-url", server.URL,
+				"--no-preflight",
+				"-X", tc.method,
+				"--params", `{"environment_id": "456"}`,
+				"--json", `{"ids": [1]}`,
+				"--jq", "{id, name}")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.want == "" {
+				if stderr != "" {
+					t.Errorf("a read must not be reported as a write, got %q", stderr)
+				}
+				return
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Errorf("expected a warning containing %q, got %q", tc.want, stderr)
+			}
+		})
 	}
 }
 

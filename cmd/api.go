@@ -216,7 +216,7 @@ func runAPI(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	result, err := c.DoWithBody(cmd.Context(), httpMethod, resolvedPath, queryParams, body)
+	resp, err := c.DoWithBody(cmd.Context(), httpMethod, resolvedPath, queryParams, body)
 	if err != nil {
 		if !client.IsReadOnlyMethod(httpMethod) {
 			return handleWriteError(cmd, httpMethod, err)
@@ -224,11 +224,11 @@ func runAPI(cmd *cobra.Command, args []string) error {
 		return handleAPIError(err)
 	}
 
-	if !client.IsReadOnlyMethod(httpMethod) {
-		return printWriteResult(cmd, httpMethod, result, jq)
+	if !resp.ReadOnly {
+		return printWriteResult(cmd, httpMethod, resp.JSON, jq)
 	}
-	warnMissingJQPaths(cmd, result, jq)
-	return output.FprintProcess(cmd.OutOrStdout(), result, jq, GetRawFlag(cmd))
+	warnMissingJQPaths(cmd, resp.JSON, jq)
+	return output.FprintProcess(cmd.OutOrStdout(), resp.JSON, jq, GetRawFlag(cmd))
 }
 
 func requestBody(jsonBody json.RawMessage, fileParts []client.FilePart) (*client.Body, error) {
