@@ -361,6 +361,10 @@ was not sent. Writes whose response times out after sending are not retried beca
 they may already have applied. `--timeout` still bounds each HTTP attempt and
 defaults to 30s.
 
+A 5xx response is retried for GET and HEAD. It is also retried for a POST when the
+response has the header `X-CIO-Read-Only: true`, which the API sends from POST
+endpoints that only read.
+
 Timeouts share the existing retry limit and exponential backoff with HTTP 429 and
 retryable 5xx responses. `CIO_MAX_RETRIES` defaults to 3 retries, or 4 total
 attempts; set it to 0 to disable these retries. Caller cancellation or an expired

@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -19,17 +20,25 @@ func printWriteResult(cmd *cobra.Command, method string, result json.RawMessage,
 	}
 	results, err := output.ApplyJQ(result, jq)
 	if err != nil {
-		printWarning(cmd, "JQ_UNREADABLE_AFTER_WRITE", fmt.Sprintf("the %s request succeeded and its change is saved; --jq could not be applied (%v), so the full response is printed instead", method, err))
+		printWarning(cmd, "JQ_UNREADABLE_AFTER_WRITE", fmt.Sprintf("%s; --jq could not be applied (%v), so the full response is printed instead", writeSucceeded(method), err))
 		return output.FprintJSON(cmd.OutOrStdout(), result)
 	}
 	warnMissingJQPaths(cmd, result, jq)
 	if problem := unreadProjection(results, result); problem != "" {
-		printWarning(cmd, "JQ_UNREADABLE_AFTER_WRITE", fmt.Sprintf("the %s request succeeded and its change is saved; --jq %s, so its paths may not match this response, whose top-level keys are: %s", method, problem, topLevelKeys(result)))
+		printWarning(cmd, "JQ_UNREADABLE_AFTER_WRITE", fmt.Sprintf("%s; --jq %s, so its paths may not match this response, whose top-level keys are: %s", writeSucceeded(method), problem, topLevelKeys(result)))
 	}
 	if GetRawFlag(cmd) {
 		return output.FprintRaw(cmd.OutOrStdout(), results)
 	}
 	return output.FprintNDJSON(cmd.OutOrStdout(), results)
+}
+
+// writeSucceeded does not claim that a POST changed something, because some POSTs only read.
+func writeSucceeded(method string) string {
+	if method == http.MethodPost {
+		return "the POST request succeeded and any change it makes is saved"
+	}
+	return fmt.Sprintf("the %s request succeeded and its change is saved", method)
 }
 
 // warnMissingJQPaths names --jq paths the response lacks whose miss would otherwise print as empty data.

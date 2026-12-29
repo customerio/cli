@@ -101,6 +101,7 @@ func TestClient_DoesNotRetrySentWriteTimeout(t *testing.T) {
 					requests.Add(1)
 					_, _ = io.Copy(io.Discard, r.Body)
 					if stage == "body" {
+						w.Header().Set("X-CIO-Read-Only", "true")
 						_, _ = io.WriteString(w, `{"ok":`)
 						w.(http.Flusher).Flush()
 					}
