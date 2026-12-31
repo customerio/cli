@@ -16,6 +16,19 @@ Auth uses service account tokens exchanged for JWTs. Check status with:
 cio auth status
 ```
 
+It also reports the account's plan as `plan_type` and `plan_name`. Skills are
+already scoped to the account: a file outside its plan reads "Not available on
+your plan" in place of its instructions. Act on that notice, even when
+`cio schema` lists the routes. Ignore general notes about which plans include a
+feature, and don't work out availability from the plan name. Don't raise plans
+or upgrades unless the user asks, you get that notice for something the user
+asked for, or a call is rejected for entitlement. When the plan fields are
+missing, the plan couldn't be resolved: don't assume one.
+
+`workspaces` in the same output lists each workspace this login can see. Use its
+`workspace_id` as the `environment_id` in API paths. When there is more than one
+and the user hasn't named one, ask which to use.
+
 If `cio auth status` fails, read `cio skills read cio/auth.md` before acting.
 It decides between signup (no account yet) and login (account exists, no
 usable token). Run either flow yourself; don't ask the user to run commands.
@@ -248,7 +261,8 @@ cio billing status --jq .warnings
 
 - Pass on each warning's `message` as written.
 - `FUNDS_LOW` means credits are gone or run out before the period ends. Offer
-  `cio billing buy-credits` once the person is ready to pay.
+  `cio billing buy-credits` once the person is ready to pay, unless the message
+  says the account can't buy credits yet.
 - After `cio send email`, `cio transactional send email` or
   `cio transactional send sms`, a `FUNDS_LOW` warning on stderr means the
   same thing. The send was accepted. The CLI checks at most once an hour.

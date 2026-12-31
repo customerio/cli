@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1650,5 +1651,156 @@ func TestAuthLogin_WaitRequiresFromClipboard(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "--wait requires --from-clipboard") {
 		t.Errorf("expected flag-dependency error, got: %v", err)
+	}
+}
+
+func TestAuthStatus_ReportsPlan(t *testing.T) {
+	tests := []struct {
+		name         string
+		skillsStatus int
+		skillsBody   string
+		wantType     any
+		wantName     any
+	}{
+		{
+			name:         "plan resolved",
+			skillsStatus: http.StatusOK,
+			skillsBody:   `{"prompt":"p","skills":[],"plan":{"type":"premium","name":"Premium","statement":"s"}}`,
+			wantType:     "premium",
+			wantName:     "Premium",
+		},
+		{
+			name:         "plan not resolved by the server",
+			skillsStatus: http.StatusOK,
+			skillsBody:   `{"prompt":"p","skills":[]}`,
+		},
+		{
+			name:         "skills lookup fails",
+			skillsStatus: http.StatusInternalServerError,
+			skillsBody:   `{}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CIO_HOME", t.TempDir())
+			t.Setenv("CIO_TOKEN", "sa_live_envtoken")
+			t.Setenv("CIO_ACCESS_TOKEN", "")
+
+			var skillsAuth, skillsQuery string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/service_accounts/oauth/token":
+					_, _ = w.Write([]byte(`{"access_token":"jwt-env","token_type":"Bearer","expires_in":3600}`))
+				case "/v1/accounts/current":
+					_, _ = w.Write([]byte(`{"account":{"id":2,"data_center":"us"}}`))
+				case "/v1/agent/skills":
+					if r.URL.RawQuery == "" {
+						// The seeding read below: a cached bundle with an old plan.
+						w.Header().Set("ETag", `"old"`)
+						_, _ = w.Write([]byte(`{"prompt":"p","skills":[],"plan":{"type":"essentials","name":"Essentials"}}`))
+						return
+					}
+					skillsAuth, skillsQuery = r.Header.Get("Authorization"), r.URL.RawQuery
+					w.WriteHeader(tt.skillsStatus)
+					_, _ = w.Write([]byte(tt.skillsBody))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			if _, _, err := executeCommand("skills", "list", "--api-url", server.URL); err != nil {
+				t.Fatalf("seed skills cache: %v", err)
+			}
+			stdout, _, err := executeCommand("auth", "status", "--api-url", server.URL)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var result map[string]any
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatalf("invalid JSON: %v\nstdout: %s", err, stdout)
+			}
+			if result["verified"] != true {
+				t.Errorf("expected verified=true, got %v", result["verified"])
+			}
+			if result["plan_type"] != tt.wantType || result["plan_name"] != tt.wantName {
+				t.Errorf("expected plan %v/%v, got %v/%v", tt.wantType, tt.wantName, result["plan_type"], result["plan_name"])
+			}
+			if skillsAuth != "Bearer jwt-env" {
+				t.Errorf("expected the skills lookup to use the account's token, got %q", skillsAuth)
+			}
+			if skillsQuery != "content=false" {
+				t.Errorf("expected the lookup to skip file contents, got query %q", skillsQuery)
+			}
+		})
+	}
+}
+
+func TestAuthStatus_ListsWorkspaces(t *testing.T) {
+	tests := []struct {
+		name    string
+		account string
+		want    string
+	}{
+		{
+			name: "workspaces the login can see",
+			account: `{"account":{"id":"2","name":"Northwind","data_center":"eu"},` +
+				`"environments":[{"id":"10","name":"Production","workspace_id":"999"},{"id":11,"name":"Staging"}]}`,
+			want: `[{"workspace_id":10,"workspace":"Production","account":"Northwind","region":"EU"},` +
+				`{"workspace_id":11,"workspace":"Staging","account":"Northwind","region":"EU"}]`,
+		},
+		{
+			name:    "none in the response",
+			account: `{"account":{"id":2,"data_center":"us"}}`,
+			want:    `null`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CIO_HOME", t.TempDir())
+			t.Setenv("CIO_TOKEN", "sa_live_envtoken")
+			t.Setenv("CIO_ACCESS_TOKEN", "")
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/service_accounts/oauth/token":
+					_, _ = w.Write([]byte(`{"access_token":"jwt-env","token_type":"Bearer","expires_in":3600}`))
+				case "/v1/accounts/current":
+					_, _ = w.Write([]byte(tt.account))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			stdout, _, err := executeCommand("auth", "status", "--api-url", server.URL)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var got struct {
+				Verified   bool            `json:"verified"`
+				Workspaces json.RawMessage `json:"workspaces"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("invalid JSON: %v\nstdout: %s", err, stdout)
+			}
+			if !got.Verified {
+				t.Error("expected verified=true")
+			}
+			var gotList, wantList any
+			if got.Workspaces != nil {
+				if err := json.Unmarshal(got.Workspaces, &gotList); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := json.Unmarshal([]byte(tt.want), &wantList); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(gotList, wantList) {
+				t.Errorf("expected workspaces %s, got %s", tt.want, got.Workspaces)
+			}
+		})
 	}
 }

@@ -642,3 +642,33 @@ func TestBillingStatus_DryRunReadsNothing(t *testing.T) {
 		t.Errorf("expected the five reads, got %+v", result)
 	}
 }
+
+func TestBillingStatus_NoFundsWarningFollowsApproval(t *testing.T) {
+	const empty = "No credits left. New active profiles beyond the free grant are dropped, and metered sends may fail."
+	for _, tc := range []struct{ state, want string }{
+		{"approved", empty + " Run 'cio billing buy-credits' to buy credits."},
+		{"pending", empty + " This account can buy credits once Customer.io approves it."},
+		{"", empty + " This account can buy credits once Customer.io approves it."},
+		{"rejected", empty + " This account wasn't approved, so it can't buy credits. Contact Customer.io support."},
+	} {
+		t.Run("state "+tc.state, func(t *testing.T) {
+			setupBuyCredits(t)
+			server := newStatusServer(t, "")
+			server.responses["/v1/accounts/current"] = fmt.Sprintf(
+				`{"account":{"id":1,"billing_vendor":"modern_stripe","verification_state":%q,"gated_features":{}},"environments":[]}`, tc.state)
+			server.responses["/v1/accounts/1/billing/wallet/usage"] = fundsUsage(0, 0)
+
+			stdout, stderr, err := executeCommand("billing", "status", "--api-url", server.URL, "--jq", ".warnings")
+			if err != nil {
+				t.Fatalf("unexpected error: %v\nstderr: %s", err, stderr)
+			}
+			var warnings []billingWarning
+			if err := json.Unmarshal([]byte(stdout), &warnings); err != nil {
+				t.Fatalf("invalid JSON: %v\nstdout: %s", err, stdout)
+			}
+			if len(warnings) != 1 || warnings[0].Code != "FUNDS_LOW" || warnings[0].Message != tc.want {
+				t.Errorf("expected FUNDS_LOW %q, got %+v", tc.want, warnings)
+			}
+		})
+	}
+}
