@@ -1804,3 +1804,54 @@ func TestAuthStatus_ListsWorkspaces(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthStatus_ReportsVerificationReview(t *testing.T) {
+	tests := []struct {
+		name    string
+		account string
+		want    any
+		hint    any
+	}{
+		{"under review", `{"id":2,"data_center":"us","verification_state":"pending","verification_review_state":"pending"}`, "pending", nil},
+		{"needs more info", `{"id":2,"data_center":"us","verification_state":"pending","verification_review_state":"needs_more_info"}`, "needs_more_info", needsMoreInfoHint},
+		{"approved", `{"id":2,"data_center":"us","verification_state":"approved"}`, nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CIO_HOME", t.TempDir())
+			t.Setenv("CIO_TOKEN", "sa_live_envtoken")
+			t.Setenv("CIO_ACCESS_TOKEN", "")
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/service_accounts/oauth/token":
+					_, _ = w.Write([]byte(`{"access_token":"jwt-env","token_type":"Bearer","expires_in":3600}`))
+				case "/v1/accounts/current":
+					_, _ = w.Write([]byte(`{"account":` + tt.account + `}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			stdout, _, err := executeCommand("auth", "status", "--api-url", server.URL)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var result map[string]any
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatalf("invalid JSON: %v\nstdout: %s", err, stdout)
+			}
+			if result["verification_review_state"] != tt.want {
+				t.Errorf("expected verification_review_state %v, got %v", tt.want, result["verification_review_state"])
+			}
+			if result["hint"] != tt.hint {
+				t.Errorf("expected hint %v, got %v", tt.hint, result["hint"])
+			}
+			if result["verified"] != true {
+				t.Errorf("expected verified=true, got %v", result["verified"])
+			}
+		})
+	}
+}
