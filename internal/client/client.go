@@ -12,6 +12,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -402,6 +403,17 @@ type DiscoverRegionResult struct {
 type AccountInfo struct {
 	Region    string
 	AccountID string
+	// Workspaces are the ones this login can see.
+	Workspaces []Workspace
+}
+
+// Workspace names one workspace. The JSON matches the workspaces list of the
+// MCP server's cio_auth_status, so skills can describe both the same way.
+type Workspace struct {
+	WorkspaceID int    `json:"workspace_id"`
+	Workspace   string `json:"workspace"`
+	Account     string `json:"account"`
+	Region      string `json:"region"`
 }
 
 // CurrentAccountInfo returns account metadata for the active token.
@@ -411,15 +423,7 @@ func (c *Client) CurrentAccountInfo(ctx context.Context) (*AccountInfo, error) {
 		return nil, err
 	}
 
-	region, accountID, err := fetchAccountInfo(ctx, c.httpClient, c.baseURL, accessToken)
-	if err != nil {
-		return nil, err
-	}
-
-	return &AccountInfo{
-		Region:    region,
-		AccountID: accountID,
-	}, nil
+	return fetchAccountInfo(ctx, c.httpClient, c.baseURL, accessToken)
 }
 
 // DiscoverRegion exchanges the sa_live_ token against the default US endpoint,
@@ -442,7 +446,8 @@ func DiscoverRegion(ctx context.Context, saToken string, tokenBaseURL string) (*
 	}
 
 	// Now discover the account's data center and ID via GET /v1/accounts/current.
-	region, accountID, err := fetchAccountInfo(ctx, httpClient, exchangeURL, accessToken)
+	var region, accountID string
+	info, err := fetchAccountInfo(ctx, httpClient, exchangeURL, accessToken)
 	if IsAccountAccessLocked(err) {
 		return nil, err
 	}
@@ -450,7 +455,8 @@ func DiscoverRegion(ctx context.Context, saToken string, tokenBaseURL string) (*
 		// If we can't determine the region, default to US (token exchange succeeded there).
 		// AccountID will be empty — commands requiring it will prompt the user.
 		region = "us"
-		accountID = ""
+	} else {
+		region, accountID = info.Region, info.AccountID
 	}
 
 	baseURL := BaseURLForRegion(region)
@@ -471,11 +477,11 @@ func DiscoverRegion(ctx context.Context, saToken string, tokenBaseURL string) (*
 	}, nil
 }
 
-// fetchAccountInfo calls GET /v1/accounts/current and reads the data_center and id fields.
-func fetchAccountInfo(ctx context.Context, httpClient *http.Client, baseURL, accessToken string) (region, accountID string, err error) {
+// fetchAccountInfo reads the account and its workspaces from GET /v1/accounts/current.
+func fetchAccountInfo(ctx context.Context, httpClient *http.Client, baseURL, accessToken string) (*AccountInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/v1/accounts/current", nil)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
@@ -483,7 +489,7 @@ func fetchAccountInfo(ctx context.Context, httpClient *http.Client, baseURL, acc
 
 	resp, err := runreport.Do(httpClient, req)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -496,35 +502,53 @@ func fetchAccountInfo(ctx context.Context, httpClient *http.Client, baseURL, acc
 				statusErr = fmt.Errorf("%w: %w", statusErr, lock)
 			}
 		}
-		return "", "", runreport.WithHTTPStatus(statusErr, resp.StatusCode)
+		return nil, runreport.WithHTTPStatus(statusErr, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", "", runreport.ReadFailure(err, resp.StatusCode)
+		return nil, runreport.ReadFailure(err, resp.StatusCode)
 	}
 
 	var parsed struct {
 		Account struct {
 			ID         json.Number `json:"id"`
+			Name       string      `json:"name"`
 			DataCenter string      `json:"data_center"`
 		} `json:"account"`
+		Environments []struct {
+			ID   json.Number `json:"id"`
+			Name string      `json:"name"`
+		} `json:"environments"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return "", "", err
+		return nil, err
 	}
 
-	accountID = parsed.Account.ID.String()
+	accountID := parsed.Account.ID.String()
 	if accountID == "" || accountID == "0" {
-		return "", "", fmt.Errorf("GET /v1/accounts/current response missing required field 'id'")
+		return nil, fmt.Errorf("GET /v1/accounts/current response missing required field 'id'")
 	}
 
-	region = strings.ToLower(parsed.Account.DataCenter)
+	region := strings.ToLower(parsed.Account.DataCenter)
 	if region == "" {
 		region = "us"
 	}
 
-	return region, accountID, nil
+	info := &AccountInfo{Region: region, AccountID: accountID}
+	for _, env := range parsed.Environments {
+		id, err := strconv.Atoi(env.ID.String())
+		if err != nil {
+			continue
+		}
+		info.Workspaces = append(info.Workspaces, Workspace{
+			WorkspaceID: id,
+			Workspace:   env.Name,
+			Account:     parsed.Account.Name,
+			Region:      strings.ToUpper(region),
+		})
+	}
+	return info, nil
 }
 
 // Do executes an HTTP request against the configured Customer.io API base URL.

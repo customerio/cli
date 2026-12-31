@@ -75,9 +75,10 @@ func init() {
 const agentUsageMeter = "agent_usage"
 
 type billingAccount struct {
-	ID            json.Number             `json:"id"`
-	BillingVendor string                  `json:"billing_vendor"`
-	GatedFeatures map[string]gatedFeature `json:"gated_features"`
+	ID                json.Number             `json:"id"`
+	BillingVendor     string                  `json:"billing_vendor"`
+	VerificationState string                  `json:"verification_state"`
+	GatedFeatures     map[string]gatedFeature `json:"gated_features"`
 }
 
 type gatedFeature struct {
@@ -339,6 +340,15 @@ func runBillingStatus(cmd *cobra.Command, args []string) error {
 		output.PrintError(output.CodeGeneralError, err.Error(), nil)
 		return err
 	}
+	if usage.Balance.Remaining <= 0 {
+		if hint := unapprovedCreditsHint(account.VerificationState); hint != "" {
+			for i := range warnings {
+				if warnings[i].Code == "FUNDS_LOW" {
+					warnings[i].Message = noCreditsLeft + hint
+				}
+			}
+		}
+	}
 	status := billingStatus{
 		Period:   period,
 		Funds:    funds,
@@ -466,7 +476,7 @@ func forecastWallet(now time.Time, usage walletUsage, rates map[string]float64) 
 		funds.RunsOutOn = dateOf(now)
 		fundsWarning = &billingWarning{
 			Code:    "FUNDS_LOW",
-			Message: "No credits left. New active profiles beyond the free grant are dropped, and metered sends may fail. Run 'cio billing buy-credits' to buy credits." + emptyReloadHint(funds),
+			Message: noCreditsLeft + " Run 'cio billing buy-credits' to buy credits." + emptyReloadHint(funds),
 		}
 	} else {
 		slices.SortFunc(later, func(a, b rollover) int { return cmp.Compare(a.day, b.day) })
@@ -519,6 +529,22 @@ func lowBalanceWarning(funds fundsStatus) *billingWarning {
 		msg += " Run 'cio billing buy-credits' to buy credits, and turn on auto-reload in Billing so the wallet refills before it runs out."
 	}
 	return &billingWarning{Code: "BALANCE_LOW", Message: msg}
+}
+
+// noCreditsLeft starts the FUNDS_LOW message for an empty wallet.
+const noCreditsLeft = "No credits left. New active profiles beyond the free grant are dropped, and metered sends may fail."
+
+// unapprovedCreditsHint ends the no-funds message for an account the server won't sell credits to, and is empty for
+// an approved one. The server refuses to turn on auto-reload for these accounts too.
+func unapprovedCreditsHint(verificationState string) string {
+	switch verificationState {
+	case "approved":
+		return ""
+	case "rejected":
+		return " This account wasn't approved, so it can't buy credits. Contact Customer.io support."
+	default:
+		return " This account can buy credits once Customer.io approves it."
+	}
 }
 
 // emptyReloadHint ends the no-funds message with the auto-reload state, when the server reports it. An empty wallet

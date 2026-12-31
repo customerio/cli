@@ -85,3 +85,31 @@ func TestPrime_IncludesImportUpload(t *testing.T) {
 		}
 	}
 }
+
+func TestPrime_PointsToAccountPlan(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	stdout, _, err := executeCommand("prime")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{"`plan_type`", "`plan_name`"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected prime output to name %s", want)
+		}
+	}
+}
+
+func TestPrime_PointsToWorkspaceList(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	stdout, _, err := executeCommand("prime")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{"`workspaces`", "`workspace_id`"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected prime output to name %s", want)
+		}
+	}
+}

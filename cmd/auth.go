@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/customerio/cli/internal/clipboard"
 	"github.com/customerio/cli/internal/output"
 	"github.com/customerio/cli/internal/runreport"
+	"github.com/customerio/cli/internal/skills"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -362,7 +364,8 @@ const noTokenHint = "If the user has no Customer.io account, create one with 'ci
 var authStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Display active authentication state",
-	Long: `Show which token the CLI is currently using and whether it's valid.
+	Long: `Show which token the CLI is currently using and whether it's valid, with
+the account's plan and the workspaces this login can see.
 
 Token resolution order:
   1. --token flag
@@ -438,6 +441,9 @@ Token resolution order:
 					if info.AccountID != "" {
 						statusResult["account_id"] = info.AccountID
 					}
+					if len(info.Workspaces) > 0 {
+						statusResult["workspaces"] = info.Workspaces
+					}
 				} else if !client.IsAccountAccessLocked(err) {
 					if tokenSource != "config_file" {
 						statusResult["account_info_error"] = err.Error()
@@ -457,6 +463,10 @@ Token resolution order:
 				statusResult["verify_error"] = err.Error()
 			default:
 				statusResult["verified"] = true
+				if plan := accountPlan(cmd); plan != nil {
+					statusResult["plan_type"] = plan.Type
+					statusResult["plan_name"] = plan.Name
+				}
 			}
 		}
 
@@ -464,6 +474,27 @@ Token resolution order:
 		data, _ := json.Marshal(statusResult)
 		return output.FprintProcess(cmd.OutOrStdout(), json.RawMessage(data), jq, GetRawFlag(cmd))
 	},
+}
+
+// planLookupTimeout bounds the plan lookup, so a slow answer can't hold up auth status.
+const planLookupTimeout = 5 * time.Second
+
+// accountPlan returns the plan the server scopes this account's skills to, or
+// nil when it can't be resolved: auth status must still report the login.
+func accountPlan(cmd *cobra.Command) *skills.Plan {
+	opts := skillsLoadOptions(cmd)
+	if opts.AccessToken == "" {
+		return nil
+	}
+
+	// Untracked keeps a failed lookup out of the run report of a command that succeeded.
+	ctx, cancel := context.WithTimeout(runreport.Untracked(cmd.Context()), planLookupTimeout)
+	defer cancel()
+	plan, err := skills.FetchPlan(ctx, opts)
+	if err != nil {
+		return nil
+	}
+	return plan
 }
 
 // ---------------------------------------------------------------------------

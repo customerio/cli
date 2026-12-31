@@ -113,9 +113,16 @@ func FrontmatterDescription(raw string) string {
 	return ""
 }
 
+// Plan is the account plan the server scoped the bundle to.
+type Plan struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
 // SkillsResponse is the full response from GET /v1/agent/skills.
 type SkillsResponse struct {
 	Prompt  string   `json:"prompt"`
+	Plan    *Plan    `json:"plan,omitempty"` // nil when the server couldn't resolve the account's plan
 	Skills  []Skill  `json:"skills"`
 	Notices []string `json:"notices,omitempty"`
 	Cached  bool     `json:"-"` // no request was made, so a caller can revalidate a miss
@@ -236,6 +243,22 @@ func EnsureSkills(ctx context.Context, opts LoadOptions) (*SkillsResponse, error
 	}
 	resp.Cached = cached
 	return &resp, nil
+}
+
+// FetchPlan returns the plan the server scopes the caller's skills to, or nil
+// when it couldn't resolve one. It asks for the bundle without file contents and
+// skips the cache, so the answer is current and never waits on another download.
+func FetchPlan(ctx context.Context, opts LoadOptions) (*Plan, error) {
+	url := opts.resolveBaseURL() + skillsEndpointPath + "?content=false"
+	data, _, err := downloadSkills(ctx, opts.resolveHTTPClient(), url, useragent.Get(), opts.AccessToken, "")
+	if err != nil {
+		return nil, err
+	}
+	var resp SkillsResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("parse skills response: %w", err)
+	}
+	return resp.Plan, nil
 }
 
 func ensureSkillsData(
