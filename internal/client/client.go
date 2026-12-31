@@ -403,6 +403,9 @@ type DiscoverRegionResult struct {
 type AccountInfo struct {
 	Region    string
 	AccountID string
+	// VerificationReviewState is where Customer.io's review of a new account
+	// stands. Empty once approved, or when no review is on record.
+	VerificationReviewState string
 	// Workspaces are the ones this login can see.
 	Workspaces []Workspace
 }
@@ -512,9 +515,10 @@ func fetchAccountInfo(ctx context.Context, httpClient *http.Client, baseURL, acc
 
 	var parsed struct {
 		Account struct {
-			ID         json.Number `json:"id"`
-			Name       string      `json:"name"`
-			DataCenter string      `json:"data_center"`
+			ID                      json.Number `json:"id"`
+			Name                    string      `json:"name"`
+			DataCenter              string      `json:"data_center"`
+			VerificationReviewState string      `json:"verification_review_state"`
 		} `json:"account"`
 		Environments []struct {
 			ID   json.Number `json:"id"`
@@ -535,7 +539,7 @@ func fetchAccountInfo(ctx context.Context, httpClient *http.Client, baseURL, acc
 		region = "us"
 	}
 
-	info := &AccountInfo{Region: region, AccountID: accountID}
+	info := &AccountInfo{Region: region, AccountID: accountID, VerificationReviewState: parsed.Account.VerificationReviewState}
 	for _, env := range parsed.Environments {
 		id, err := strconv.Atoi(env.ID.String())
 		if err != nil {

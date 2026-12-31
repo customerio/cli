@@ -193,6 +193,9 @@ const (
 	accountUnderReviewHint    = "Retrying or signing in again won't help. Contact Customer.io support; once the review is lifted, run 'cio auth login'."
 )
 
+// needsMoreInfoHint is for a new account whose approval waits on the user.
+const needsMoreInfoHint = "Customer.io needs more information from the user before it can approve this account. Tell them, then follow \"Verification needs more info\" in 'cio skills read cio/onboarding.md'."
+
 // printAccountUnderReview prints the API's refusal of an account under review
 // and reports whether err was one.
 func printAccountUnderReview(err error) bool {

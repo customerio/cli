@@ -365,7 +365,8 @@ var authStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Display active authentication state",
 	Long: `Show which token the CLI is currently using and whether it's valid, with
-the account's plan and the workspaces this login can see.
+the account's plan and the workspaces this login can see. While Customer.io is
+reviewing a new account, it also shows where the review stands.
 
 Token resolution order:
   1. --token flag
@@ -440,6 +441,12 @@ Token resolution order:
 					}
 					if info.AccountID != "" {
 						statusResult["account_id"] = info.AccountID
+					}
+					if info.VerificationReviewState != "" {
+						statusResult["verification_review_state"] = info.VerificationReviewState
+						if info.VerificationReviewState == "needs_more_info" {
+							statusResult["hint"] = needsMoreInfoHint
+						}
 					}
 					if len(info.Workspaces) > 0 {
 						statusResult["workspaces"] = info.Workspaces
